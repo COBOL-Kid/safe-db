@@ -34,7 +34,7 @@ Use the wrapper, never system Gradle. Do not run `run` alongside daemon-less bui
 | `./gradlew integrationTest` | Run `:shared:integrationTest`, `./gradlew desktopIntegrationTest`, `:mcp:integrationTest`, and `verifyIntegrationTestDiscovery`. |
 | `./gradlew desktopIntegrationTest` | Run root `DesktopLiveUserJourneyIntegrationTest` (`@Tag("integration")`, headless Compose + `AppViewModel` + `SafeDbServiceImpl` + on-disk stores). |
 | `./gradlew :mcp:integrationTest` | Run the packaged MCP stdio smoke, in-process MySQL/PostgreSQL suites, `McpPackagedDialectsIntegrationTest`, and `McpPackagedUserJourneyIntegrationTest`. |
-| `./gradlew renderPreview --rerun-tasks` | Render 48 UI PNGs to `/tmp/safedb-preview/` after Compose changes. |
+| `./gradlew renderPreview --rerun-tasks` | Render 50 UI PNGs to `/tmp/safedb-preview/` after Compose changes. |
 | `./gradlew renderHeroFrames` | Render the query-builder build-up sequence to `/tmp/safedb-preview/hero/`. |
 | `./gradlew renderThemeGallery` | Render Connections/settings across palettes. |
 | `./gradlew renderReportExport` | Export a genuine Explore HTML report to `/tmp/safedb-preview/report`. |

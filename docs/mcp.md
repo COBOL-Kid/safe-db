@@ -37,15 +37,15 @@ Non-secrets live in `connections.json` via [`ConfigStore`](../shared/src/main/ko
 
 | Platform | Data directory | Passwords |
 | --- | --- | --- |
-| Windows | `%APPDATA%\com.safedb.app` (same as the desktop app) | Windows Credential Manager, same fingerprint as the app |
+| Windows | `%APPDATA%\com.safedb.app` (shared with unpackaged desktop runs; the MSIX-packaged desktop app virtualizes `%APPDATA%` writes to `%LOCALAPPDATA%\Packages\Safedb_q22pzpqsf8v86\LocalCache\Roaming\com.safedb.app\`) | Windows Credential Manager, same fingerprint as the app |
 | macOS | `~/Library/Application Support/com.safedb.mcp` | Owner-only files under `{dataDir}/credentials/`. Does not open Keychain and does not reuse desktop-app passwords. |
 | Linux | `$XDG_DATA_HOME/com.safedb.mcp`, or `~/.local/share/com.safedb.mcp` | Same file store as macOS |
 
-On Windows, `list_connections` is the same list the UI uses. On macOS, MCP connections are a separate store; do not assume the agent can use app Keychain items.
+On Windows, Credential Manager is shared with the desktop app and unpackaged desktop runs share `%APPDATA%\com.safedb.app` (MSIX-packaged desktop writes are virtualized by Windows into the package's `LocalCache\Roaming` folder). On macOS, MCP connections are a separate store; do not assume the agent can use app Keychain items.
 
 `SAFEDB_KEYCHAIN_BACKEND` remains a store-selection switch (including `disabled` for in-process tests). It is not how users pass connection details. `setup` / `connections add` refuse to save a connection when it is `disabled`, because passwords would exist only in that process's memory. If `connections test` then fails because that override is set, unset `SAFEDB_KEYCHAIN_BACKEND` so the saved password can be read; do not add the connection again.
 
-`query_risk_gate`, `query_timeout_seconds`, and `blocked_schemas` come from `settings.json` in that same data directory (default gate `Standard`; default query timeout 10 seconds). All three are configurable via `safe-db-mcp settings` or, on Windows, the desktop Settings screen; there is still no MCP tool to change them. `blocked_schemas` hides those schemas from the catalog tools and resources, and also makes `run_query`, `run_saved_query`, `assess_query`, and `save_query` reject SQL that names one (`validation`, `Schema 'x' is blocked`). On Windows, MCP shares the desktop settings file, so a Settings change applies there too. On macOS and Linux, MCP has its own `settings.json`.
+`query_risk_gate`, `query_timeout_seconds`, and `blocked_schemas` come from `settings.json` in that same data directory (default gate `Standard`; default query timeout 10 seconds). All three are configurable via `safe-db-mcp settings` (or by editing `settings.json`); on Windows, `query_risk_gate` and `query_timeout_seconds` are also configurable in the desktop Settings screen (`blocked_schemas` has no desktop UI control), and there is still no MCP tool to change them. `blocked_schemas` hides those schemas from the catalog tools and resources, and also makes `run_query`, `run_saved_query`, `assess_query`, and `save_query` reject SQL that names one (`validation`, `Schema 'x' is blocked`). On Windows, unpackaged desktop runs share that `settings.json` file; on macOS and Linux, MCP has its own `settings.json`.
 
 ## CLI
 

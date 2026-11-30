@@ -28,7 +28,7 @@ flowchart TD
 
 ## Accepted SQL
 
-`SELECT` only. Columns are real schema columns (or `table.*` / `SELECT *`), not expressions. `SELECT *` expands to the table's columns and does not warn "No columns selected". Compiled result columns are named `table__column`.
+`SELECT` only. Columns are real schema columns (or `table.*` / `SELECT *`), not expressions. `SELECT *` expands to the table's columns and does not warn "No columns selected". Compiled result columns are named `{alias}__{column}` (`alias` defaults to the table name, e.g. `table__column` or `o__id` for `FROM orders o`).
 
 - `INNER JOIN` on column equality only (`a.x = b.y`). Each join column must be the leading key of an equality-capable index, or the join must be a complete foreign key ([`Validate.kt`](../shared/src/main/kotlin/com/safedb/query/Validate.kt)).
 - Filters, including nested groups, up to `MAX_FILTER_DEPTH`.
@@ -69,6 +69,7 @@ Numbers are the constants, not copy. Change the constant and update this page in
 | `MAX_RESULT_BYTES` | 10 MiB encoded | [`Ir.kt`](../shared/src/main/kotlin/com/safedb/model/Ir.kt) |
 | `MAX_IN_LIST_SIZE` | 1,000 values | [`Validate.kt`](../shared/src/main/kotlin/com/safedb/query/Validate.kt) |
 | `MAX_FILTER_DEPTH` | 5 | [`Validate.kt`](../shared/src/main/kotlin/com/safedb/query/Validate.kt) |
+| `MAX_TEXT_LITERAL_LEN` | 10,000 characters in one filter value | [`Validate.kt`](../shared/src/main/kotlin/com/safedb/query/Validate.kt) |
 | `DEFAULT_QUERY_TIMEOUT_SECONDS` | 10s default query timeout (1–120 via `MIN_QUERY_TIMEOUT_SECONDS` / `MAX_QUERY_TIMEOUT_SECONDS`) | [`Settings.kt`](../shared/src/main/kotlin/com/safedb/model/Settings.kt) |
 | `DEFAULT_TIMEOUT_MS` | 10s adapter fallback for explain when no timeout is passed | [`JdbcHelpers.kt`](../shared/src/main/kotlin/com/safedb/adapter/JdbcHelpers.kt) |
 | `CONNECT_TIMEOUT_MS` | 10s connect timeout (driver connect/login/socket properties plus an interruptible deadline) | [`JdbcHelpers.kt`](../shared/src/main/kotlin/com/safedb/adapter/JdbcHelpers.kt) |
