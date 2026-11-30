@@ -11,19 +11,10 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.toArgb
-import androidx.compose.ui.input.key.Key
-import androidx.compose.ui.input.key.KeyEventType
-import androidx.compose.ui.input.key.isCtrlPressed
-import androidx.compose.ui.input.key.isMetaPressed
-import androidx.compose.ui.input.key.key
-import androidx.compose.ui.input.key.onPreviewKeyEvent
-import androidx.compose.ui.input.key.type
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.FrameWindowScope
 import androidx.compose.ui.window.Window
@@ -156,7 +147,6 @@ fun runApp(appState: AppState, service: SafeDbService) = application {
         LaunchedEffect(window) {
             window.minimumSize = Dimension(APP_MIN_WINDOW_WIDTH_PX, APP_MIN_WINDOW_HEIGHT_PX)
         }
-        var paletteOpen by remember { mutableStateOf(false) }
         SafeDbWindowShell(
             viewModel = viewModel,
             windowRef = mainWindowRef,
@@ -164,24 +154,11 @@ fun runApp(appState: AppState, service: SafeDbService) = application {
             useDarkTheme = useDarkTheme,
             themePalette = themePalette,
             onMainWindowClose = closeAll,
-            surfaceModifier =
-                Modifier.fillMaxSize().onPreviewKeyEvent { event ->
-                    if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
-                    val shortcut =
-                        event.key == Key.K && (event.isCtrlPressed || event.isMetaPressed)
-                    if (shortcut) {
-                        paletteOpen = true
-                        true
-                    } else {
-                        false
-                    }
-                },
+            surfaceModifier = Modifier.fillMaxSize(),
         ) {
             AppShell(
                 appState = appState,
                 viewModel = viewModel,
-                paletteOpen = paletteOpen,
-                onPaletteOpenChange = { paletteOpen = it },
                 sqlParseResult = sqlParseResult,
             )
         }

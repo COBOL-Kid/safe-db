@@ -23,7 +23,6 @@ import com.safedb.model.Settings
 import com.safedb.query.sql.SqlParseResult
 import com.safedb.resolveConnectionSchemaSelection
 import com.safedb.resolveQuerySchemaSelection
-import com.safedb.ui.components.CommandPalette
 import com.safedb.ui.components.ConfirmDialog
 import com.safedb.ui.theme.SafeDbTheme
 import com.safedb.viewmodel.AppViewModel
@@ -33,8 +32,6 @@ import com.safedb.viewmodel.ExploreOrigin
 fun AppShell(
     appState: AppState,
     viewModel: AppViewModel,
-    paletteOpen: Boolean,
-    onPaletteOpenChange: (Boolean) -> Unit,
     sqlParseResult: SqlParseResult?,
     modifier: Modifier = Modifier,
 ) {
@@ -42,8 +39,6 @@ fun AppShell(
     AppShellContent(
         appState = appState,
         viewModel = viewModel,
-        paletteOpen = paletteOpen,
-        onPaletteOpenChange = onPaletteOpenChange,
         sqlParseResult = sqlParseResult,
         sidebarCollapsed = sidebarCollapsed,
         onSidebarCollapsedChange = { sidebarCollapsed = it },
@@ -55,8 +50,6 @@ fun AppShell(
 internal fun AppShellContent(
     appState: AppState,
     viewModel: AppViewModel,
-    paletteOpen: Boolean,
-    onPaletteOpenChange: (Boolean) -> Unit,
     sqlParseResult: SqlParseResult?,
     sidebarCollapsed: Boolean,
     onSidebarCollapsedChange: (Boolean) -> Unit,
@@ -134,16 +127,6 @@ internal fun AppShellContent(
         }
     }
 
-    CommandPalette(
-        open = paletteOpen,
-        onDismiss = { onPaletteOpenChange(false) },
-        appState = appState,
-        viewModel = viewModel,
-        onConnectionSelected = { target ->
-            selectConnection(target, thenNavigate = AppRoute.Builder)
-        },
-    )
-
     SettingsPanel(
         open = shouldShowSettingsPanel(settingsOpen, initialLoading),
         viewModel = viewModel.settings,
@@ -164,7 +147,6 @@ internal fun AppShellContent(
             onCollapsedChange = onSidebarCollapsedChange,
             onNavigate = appState::navigate,
             onOpenSettings = appState::openSettings,
-            onOpenPalette = { onPaletteOpenChange(true) },
             onToggleTheme = viewModel.settings::toggleTheme,
         )
 

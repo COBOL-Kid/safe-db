@@ -572,8 +572,6 @@ private fun withBuilderChrome(
                     AppShellContent(
                         appState = appState,
                         viewModel = viewModel,
-                        paletteOpen = false,
-                        onPaletteOpenChange = {},
                         sqlParseResult =
                             rememberSqlParseResult(
                                 sqlText = viewModel.sqlEditor.text.text,

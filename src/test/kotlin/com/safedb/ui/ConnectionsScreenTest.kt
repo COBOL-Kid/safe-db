@@ -6,17 +6,13 @@ import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.text.AnnotatedString
-import com.safedb.AppRoute
-import com.safedb.AppState
 import com.safedb.ConnectionFormRequest
 import com.safedb.model.ConnectionDef
 import com.safedb.model.Dialect
 import com.safedb.secrets.MissingPasswordReason
 import com.safedb.secrets.PasswordNotFoundException
 import com.safedb.service.FakeSafeDbServiceSupport
-import com.safedb.ui.components.CommandPalette
 import com.safedb.ui.theme.SafeDbTheme
-import com.safedb.viewmodel.AppViewModel
 import com.safedb.viewmodel.ConnectionsViewModel
 import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
@@ -323,84 +319,6 @@ class ConnectionsScreenTest {
             }
         } finally {
             scope.cancel()
-        }
-    }
-
-    @Test
-    fun commandPaletteListsEditConnectionAndDispatchesWithoutSelecting() {
-        val alpha =
-            ConnectionDef(
-                id = "c1",
-                name = "Alpha DB",
-                dialect = Dialect.Postgres,
-                host = "localhost",
-                port = 5432,
-                database = "alpha",
-                username = "reader",
-            )
-        val beta =
-            ConnectionDef(
-                id = "c2",
-                name = "Beta DB",
-                dialect = Dialect.MySql,
-                host = "localhost",
-                port = 3306,
-                database = "beta",
-                username = "reader",
-            )
-        val service =
-            object : FakeSafeDbServiceSupport() {
-                override suspend fun listConnections(): List<ConnectionDef> = listOf(alpha, beta)
-            }
-        val appState = AppState()
-        val viewModel = AppViewModel(service, Dispatchers.Unconfined)
-        try {
-            runBlocking { viewModel.connections.load() }
-            val selected = mutableListOf<ConnectionDef>()
-            var dismissed = false
-
-            withComposeScene(
-                width = 1000,
-                height = 800,
-                content = {
-                    SafeDbTheme(isDark = false) {
-                        CommandPalette(
-                            open = true,
-                            onDismiss = { dismissed = true },
-                            appState = appState,
-                            viewModel = viewModel,
-                            onConnectionSelected = { selected += it },
-                        )
-                    }
-                },
-            ) { scene ->
-                scene.settle()
-                val searchField = scene.requireContaining("Type a command...")
-                searchField.config[SemanticsActions.SetText]
-                    .action!!
-                    .invoke(AnnotatedString("Alpha"))
-                scene.settle()
-
-                val labels = scene.allSemanticsNodes().map { it.label() }
-                val exploreIdx = labels.indexOfFirst { it.contains("Explore: Alpha DB") }
-                val editIdx = labels.indexOfFirst { it.contains("Edit connection: Alpha DB") }
-                assertTrue(exploreIdx >= 0)
-                assertTrue(editIdx > exploreIdx)
-
-                scene.click(
-                    scene.requireContaining("Edit connection: Alpha DB").boundsInRoot.center,
-                )
-                scene.settle()
-                assertEquals(AppRoute.Connections, appState.route.value)
-                assertEquals(
-                    ConnectionFormRequest.Edit(alpha.id),
-                    appState.connectionFormRequest.value,
-                )
-                assertTrue(dismissed)
-                assertTrue(selected.isEmpty())
-            }
-        } finally {
-            viewModel.close()
         }
     }
 

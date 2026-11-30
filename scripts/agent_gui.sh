@@ -52,7 +52,7 @@ Commands:
   resize W H [title]         Resize the matching window (default title Safe-DB) to W x H pixels.
   logs [N]                   Show last N lines of build/agent-gui/app.log (default 50).
   reset                      Stop everything and wipe build/agent-gui/data and shots (overrides outside those paths are kept).
-  smoke [--require-db]       Run an isolated headless Xvfb + Ctrl+K smoke test (seeds Smoke MySQL when reachable).
+  smoke [--require-db]       Run an isolated headless Xvfb sidebar smoke test (seeds Smoke MySQL when reachable).
 
 Environment:
   AGENT_GUI_DISPLAY             X display (default :99)
@@ -763,19 +763,36 @@ validate_smoke_log() {
   fi
 }
 
-smoke_palette_navigate() {
-  local query="$1"
+smoke_sidebar_navigate() {
+  local route="$1"
   local shot_name="$2"
   local settle_seconds="${3:-0.8}"
+  local slot
+  case "$route" in
+    home) slot=0 ;;
+    connections) slot=1 ;;
+    builder) slot=2 ;;
+    sql) slot=3 ;;
+    map) slot=4 ;;
+    history) slot=5 ;;
+    *)
+      echo "Unknown smoke route: $route" >&2
+      return 2
+      ;;
+  esac
+  # Matches Sidebar.kt expanded layout at density 1: ExpandedSidebarWidth=232dp,
+  # SidebarHeaderHeight=78dp, NavButton height=44dp with 2dp spacing (center at 78 + slot*46 + 22).
+  local rel_x=116
+  local rel_y=$((100 + slot * 46))
   cmd_focus "Safe-DB" >/dev/null
   sleep 0.2
-  cmd_key Tab
-  sleep 0.2
-  cmd_key ctrl+k
-  sleep 0.5
-  cmd_type "$query"
-  sleep 0.3
-  cmd_key Return
+  local wid
+  wid="$(pick_window_match "Safe-DB" --onlyvisible)"
+  if [[ -z "$wid" ]]; then
+    echo "No visible Safe-DB window found for smoke navigation to '$route'." >&2
+    return 1
+  fi
+  xdotool mousemove --window "$wid" --sync "$rel_x" "$rel_y" click 1
   sleep "$settle_seconds"
   cmd_screenshot "$shot_name" >/dev/null
 }
@@ -838,7 +855,8 @@ cmd_smoke() {
     local pw_file="$SMOKE_DIR/mysql.pw"
     printf '%s' "$mysql_password" >"$pw_file"
     chmod 0600 "$pw_file"
-    if (
+    local setup_out=""
+    if setup_out="$(
       unset SAFEDB_KEYCHAIN_BACKEND
       export XDG_DATA_HOME="$smoke_xdg"
       run_repo_mcp_cli setup \
@@ -849,8 +867,17 @@ cmd_smoke() {
         --database "$mysql_db" \
         --username "$mysql_user" \
         --password-file "$pw_file" \
-        --transport disabled >/dev/null
-    ); then
+        --transport disabled
+    )"; then
+      local conn_id
+      conn_id="$(awk '/^Added connection / { print $3; exit }' <<<"$setup_out")"
+      if [[ -n "$conn_id" ]]; then
+        (
+          unset SAFEDB_KEYCHAIN_BACKEND
+          export XDG_DATA_HOME="$smoke_xdg"
+          run_repo_mcp_cli settings default-connection "$conn_id" >/dev/null
+        ) || true
+      fi
       seeded=true
     elif [[ "$require_db" == "true" ]]; then
       echo "Failed to seed Smoke MySQL at $mysql_host:$mysql_port via repo MCP CLI." >&2
@@ -869,15 +896,15 @@ cmd_smoke() {
   start_agent_gui_session false
   sleep 1.5
   cmd_screenshot "smoke-01-home" >/dev/null
-  smoke_palette_navigate "Go to Connections" "smoke-02-connections" 0.8
+  smoke_sidebar_navigate connections "smoke-02-connections" 0.8
   if [[ "$seeded" == "true" ]]; then
-    smoke_palette_navigate "Explore: Smoke MySQL" "smoke-03-builder" 2.5
-    smoke_palette_navigate "Go to SQL" "smoke-04-sql" 0.8
-    smoke_palette_navigate "Go to Map" "smoke-05-map" 1.0
+    smoke_sidebar_navigate builder "smoke-03-builder" 2.5
+    smoke_sidebar_navigate sql "smoke-04-sql" 0.8
+    smoke_sidebar_navigate map "smoke-05-map" 1.0
   else
-    smoke_palette_navigate "Go to Query Builder" "smoke-03-builder" 0.8
-    smoke_palette_navigate "Go to SQL" "smoke-04-sql" 0.8
-    smoke_palette_navigate "Go to History" "smoke-05-history" 0.8
+    smoke_sidebar_navigate builder "smoke-03-builder" 0.8
+    smoke_sidebar_navigate sql "smoke-04-sql" 0.8
+    smoke_sidebar_navigate history "smoke-05-history" 0.8
   fi
 
   validate_smoke_screenshots 5 "$SHOTS_DIR"/smoke-*.png
