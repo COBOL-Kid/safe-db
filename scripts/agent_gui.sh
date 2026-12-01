@@ -99,7 +99,7 @@ pid_process_alive() {
   local pid="$1"
   local stat state
   is_safe_pid "$pid" || return 1
-  { stat="$(<"/proc/$pid/stat")"; } 2>/dev/null || return 1
+  { IFS= read -r stat <"/proc/$pid/stat"; } 2>/dev/null || return 1
   state="${stat##*) }"
   state="${state%% *}"
   [[ "$state" == "Z" ]] && return 1
