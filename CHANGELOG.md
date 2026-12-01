@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.1.6
+
+Desktop app, MCP server (`safe-db-mcp` / `@safe-db/mcp`), and shared query engine. Version is `1.1.6` in `build.gradle.kts`; the MCP fat JAR is `safe-db-mcp-1.1.6-all.jar`; npm packages are stamped 1.1.6 at assemble time.
+
+- Removed the Command Palette (`Ctrl/Cmd+K`) and its sidebar search button and shortcut trigger from the desktop app.
+- Removed the hover tooltip popup from the sidebar connection status indicator; the expanded sidebar footer continues to show the connection status label alongside its indicator dot.
+- Fixed the Windows MSIX `--smoke-check` step in the Conveyor release workflow and updated MCP, query engine, and testing documentation ([#126](https://github.com/COBOL-Kid/safe-db/pull/126), [#127](https://github.com/COBOL-Kid/safe-db/pull/127)).
+
 ## 1.1.5
 
 Desktop app, MCP server (`safe-db-mcp` / `@safe-db/mcp`), and shared query engine. Version is `1.1.5` in `build.gradle.kts`; the MCP fat JAR is `safe-db-mcp-1.1.5-all.jar`; npm packages are stamped 1.1.5 at assemble time.
