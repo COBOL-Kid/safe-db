@@ -37,7 +37,6 @@ class SidebarLogoPositionTest {
                         onCollapsedChange = { collapsed = it },
                         onNavigate = {},
                         onOpenSettings = {},
-                        onOpenPalette = {},
                         onToggleTheme = {},
                     )
                 }

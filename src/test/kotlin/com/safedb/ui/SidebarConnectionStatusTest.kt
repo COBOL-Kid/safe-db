@@ -11,8 +11,8 @@ import com.safedb.AppRoute
 import com.safedb.ui.theme.SafeDbTheme
 import com.safedb.viewmodel.DatabaseReachability
 import kotlin.test.Test
+import kotlin.test.assertEquals
 import kotlin.test.assertNull
-import kotlin.test.assertTrue
 
 class SidebarConnectionStatusTest {
     @Test
@@ -21,6 +21,7 @@ class SidebarConnectionStatusTest {
         withSidebar(collapsed = true, reachability = { reachability }) { scene ->
             scene.requireExact("Not connected")
             assertNull(scene.findExact("Connected"))
+            assertNull(scene.findExact("Search commands"))
 
             reachability = DatabaseReachability.Checking
             scene.settle()
@@ -35,26 +36,26 @@ class SidebarConnectionStatusTest {
     }
 
     @Test
-    fun `status tooltip shows after a prior hover in both sidebar modes`() {
+    fun `hovering status does not show tooltip popup in either sidebar mode`() {
         listOf(true, false).forEach { collapsed ->
             var reachability by mutableStateOf(DatabaseReachability.Disconnected)
             withSidebar(collapsed = collapsed, reachability = { reachability }) { scene ->
                 scene.hoverStatus()
-                scene.assertStatusTooltipVisible("Not connected")
+                scene.assertNoStatusTooltip("Not connected")
                 scene.leaveStatus()
                 scene.settle()
 
                 reachability = DatabaseReachability.Checking
                 scene.settle()
                 scene.hoverStatus()
-                scene.assertStatusTooltipVisible("Checking connection…")
+                scene.assertNoStatusTooltip("Checking connection…")
                 scene.leaveStatus()
                 scene.settle()
 
                 reachability = DatabaseReachability.Connected
                 scene.settle()
                 scene.hoverStatus()
-                scene.assertStatusTooltipVisible("Connected")
+                scene.assertNoStatusTooltip("Connected")
                 assertNull(scene.findExact("Not connected"))
             }
         }
@@ -79,7 +80,6 @@ private fun withSidebar(
                     onCollapsedChange = {},
                     onNavigate = {},
                     onOpenSettings = {},
-                    onOpenPalette = {},
                     onToggleTheme = {},
                 )
             }
@@ -107,11 +107,12 @@ private fun ImageComposeScene.leaveStatus() {
     settle()
 }
 
-private fun ImageComposeScene.assertStatusTooltipVisible(label: String) {
+private fun ImageComposeScene.assertNoStatusTooltip(label: String) {
     val matches = nodesLabeled(label)
-    assertTrue(
-        matches.size >= 2,
-        "status tooltip '$label' missing after hover: ${
+    assertEquals(
+        1,
+        matches.size,
+        "unexpected status tooltip '$label' shown on hover: ${
             allSemanticsNodes().map { it.label() }.filter { it.isNotEmpty() }
         }",
     )

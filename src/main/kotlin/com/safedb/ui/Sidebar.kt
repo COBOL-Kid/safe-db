@@ -9,7 +9,6 @@ import androidx.compose.animation.expandHorizontally
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkHorizontally
-import androidx.compose.foundation.MutatePriority
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.hoverable
@@ -37,19 +36,12 @@ import androidx.compose.material.icons.outlined.DarkMode
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.Hub
-import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Storage
 import androidx.compose.material.icons.outlined.WbSunny
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.PlainTooltip
 import androidx.compose.material3.Text
-import androidx.compose.material3.TooltipAnchorPosition
-import androidx.compose.material3.TooltipBox
-import androidx.compose.material3.TooltipDefaults
-import androidx.compose.material3.rememberTooltipState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -90,7 +82,6 @@ internal fun Sidebar(
     onCollapsedChange: (Boolean) -> Unit,
     onNavigate: (AppRoute) -> Unit,
     onOpenSettings: () -> Unit,
-    onOpenPalette: () -> Unit,
     onToggleTheme: () -> Unit,
 ) {
     val c = SafeDbTheme.colors
@@ -217,7 +208,6 @@ internal fun Sidebar(
                 settingsVisible = revealStep >= SidebarRevealSettings,
                 themeVisible = revealStep >= SidebarRevealTheme,
                 compactRevealStep = compactRevealStep,
-                onOpenPalette = onOpenPalette,
                 onOpenSettings = onOpenSettings,
                 onToggleTheme = onToggleTheme,
             )
@@ -300,7 +290,6 @@ private fun SidebarUtilities(
     settingsVisible: Boolean,
     themeVisible: Boolean,
     compactRevealStep: Int,
-    onOpenPalette: () -> Unit,
     onOpenSettings: () -> Unit,
     onToggleTheme: () -> Unit,
 ) {
@@ -312,23 +301,15 @@ private fun SidebarUtilities(
     ) {
         if (collapsed) {
             SidebarFade(
-                visible = compactRevealStep >= SidebarCompactRevealCommand,
-                modifier = Modifier.size(32.dp),
-            ) { enabled ->
-                SidebarIconButton(
-                    icon = Icons.Outlined.Search,
-                    contentDescription = "Search commands",
-                    enabled = enabled,
-                    onClick = onOpenPalette,
-                )
-            }
-            SidebarFade(
                 visible = compactRevealStep >= SidebarCompactRevealStatus,
                 modifier = Modifier.size(32.dp),
             ) {
-                SidebarStatusTooltip(
-                    reachability = reachability,
-                    modifier = Modifier.size(32.dp).clip(ChipShape),
+                Box(
+                    modifier =
+                        Modifier.size(32.dp).clip(ChipShape).testTag(SIDEBAR_STATUS_TAG).semantics {
+                            contentDescription = statusLabel(reachability)
+                        },
+                    contentAlignment = Alignment.Center,
                 ) {
                     SidebarStatusDot(reachability = reachability, dotSize = 8.dp)
                 }
@@ -362,36 +343,34 @@ private fun SidebarUtilities(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 SidebarFade(visible = statusVisible, modifier = Modifier.weight(1f)) {
-                    SidebarStatusTooltip(
-                        reachability = reachability,
-                        modifier = Modifier.fillMaxWidth(),
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier =
+                            Modifier.fillMaxWidth()
+                                .padding(start = 4.dp)
+                                .testTag(SIDEBAR_STATUS_TAG),
                     ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            modifier = Modifier.fillMaxWidth().padding(start = 4.dp),
-                        ) {
-                            SidebarStatusDot(reachability = reachability, dotSize = 7.dp)
-                            // Single-line: during the width animation this slot can shrink to ~0
-                            // wide, and wrapped text would grow tall enough to squeeze the last
-                            // nav rows (Map/History icons visibly shift up).
-                            Column {
-                                Text(
-                                    statusLabel(reachability),
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontWeight = FontWeight.Medium,
-                                    color = c.onNavigation,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Clip,
-                                )
-                                Text(
-                                    "Read-only · No locks",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = c.onNavigationMuted,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Clip,
-                                )
-                            }
+                        SidebarStatusDot(reachability = reachability, dotSize = 7.dp)
+                        // Single-line: during the width animation this slot can shrink to ~0
+                        // wide, and wrapped text would grow tall enough to squeeze the last
+                        // nav rows (Map/History icons visibly shift up).
+                        Column {
+                            Text(
+                                statusLabel(reachability),
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Medium,
+                                color = c.onNavigation,
+                                maxLines = 1,
+                                overflow = TextOverflow.Clip,
+                            )
+                            Text(
+                                "Read-only · No locks",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = c.onNavigationMuted,
+                                maxLines = 1,
+                                overflow = TextOverflow.Clip,
+                            )
                         }
                     }
                 }
@@ -456,44 +435,6 @@ private fun SidebarStatusDot(reachability: DatabaseReachability, dotSize: Dp) {
     Box(
         modifier = Modifier.size(dotSize).clip(RoundedCornerShape(50)).background(dotColor),
     )
-}
-
-@Composable
-@OptIn(ExperimentalMaterial3Api::class)
-private fun SidebarStatusTooltip(
-    reachability: DatabaseReachability,
-    modifier: Modifier = Modifier,
-    content: @Composable () -> Unit,
-) {
-    // Non-persistent TooltipState.dismiss() hides the popup but does not cancel the mutex
-    // job, so the second hover (the green "Connected" case after a red hover) never shows.
-    val tooltipState = rememberTooltipState(isPersistent = true)
-    val interactionSource = remember { MutableInteractionSource() }
-    val hovered by interactionSource.collectIsHoveredAsState()
-    LaunchedEffect(hovered) {
-        if (hovered) {
-            tooltipState.show(MutatePriority.UserInput)
-        } else {
-            tooltipState.dismiss()
-        }
-    }
-    TooltipBox(
-        positionProvider =
-            TooltipDefaults.rememberTooltipPositionProvider(TooltipAnchorPosition.Above),
-        tooltip = { PlainTooltip { Text(statusLabel(reachability)) } },
-        state = tooltipState,
-        enableUserInput = false,
-    ) {
-        Box(
-            modifier =
-                modifier.hoverable(interactionSource).testTag(SIDEBAR_STATUS_TAG).semantics {
-                    contentDescription = statusLabel(reachability)
-                },
-            contentAlignment = Alignment.Center,
-        ) {
-            content()
-        }
-    }
 }
 
 private fun statusLabel(reachability: DatabaseReachability): String =
@@ -692,8 +633,7 @@ private const val SidebarRevealStatus = 8
 private const val SidebarRevealSettings = 9
 private const val SidebarRevealTheme = 10
 private const val SidebarRevealAll = SidebarRevealTheme
-private const val SidebarCompactRevealCommand = 1
-private const val SidebarCompactRevealStatus = 2
-private const val SidebarCompactRevealSettings = 3
-private const val SidebarCompactRevealTheme = 4
+private const val SidebarCompactRevealStatus = 1
+private const val SidebarCompactRevealSettings = 2
+private const val SidebarCompactRevealTheme = 3
 private const val SidebarCompactRevealAll = SidebarCompactRevealTheme

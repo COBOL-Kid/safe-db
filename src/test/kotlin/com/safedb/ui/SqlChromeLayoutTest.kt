@@ -131,8 +131,6 @@ class SqlChromeLayoutTest {
                         AppShellContent(
                             appState = appState,
                             viewModel = viewModel,
-                            paletteOpen = false,
-                            onPaletteOpenChange = {},
                             sqlParseResult = null,
                             sidebarCollapsed = false,
                             onSidebarCollapsedChange = {},
@@ -189,8 +187,6 @@ private fun withSqlChrome(
                     AppShellContent(
                         appState = appState,
                         viewModel = viewModel,
-                        paletteOpen = false,
-                        onPaletteOpenChange = {},
                         sqlParseResult =
                             rememberSqlParseResult(
                                 sqlText = viewModel.sqlEditor.text.text,

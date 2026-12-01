@@ -500,8 +500,6 @@ internal fun render(
         AppShellContent(
             appState = appState,
             viewModel = viewModel,
-            paletteOpen = false,
-            onPaletteOpenChange = {},
             sqlParseResult =
                 rememberSqlParseResult(
                     sqlText = viewModel.sqlEditor.text.text,
@@ -537,7 +535,6 @@ private fun renderConnectionsForm(
                 onCollapsedChange = {},
                 onNavigate = {},
                 onOpenSettings = {},
-                onOpenPalette = {},
                 onToggleTheme = {},
             )
             androidx.compose.material3.Surface(
