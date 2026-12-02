@@ -1,5 +1,7 @@
 package com.safedb.ui
 
+import androidx.compose.ui.ExperimentalComposeUiApi
+import androidx.compose.ui.input.pointer.PointerEventType
 import com.safedb.explore.ChartType
 import com.safedb.explore.ExploreColumnGroup
 import com.safedb.explore.ExploreConfig
@@ -18,9 +20,14 @@ import com.safedb.explore.ValueAxis
 import com.safedb.explore.VisualizationConfig
 import com.safedb.explore.VisualizationField
 import com.safedb.explore.VisualizationMeasure
+import com.safedb.explore.WorksheetFilterOp
+import com.safedb.explore.applyExplore
+import com.safedb.model.ColumnCategory
 import com.safedb.model.QueryResult
+import com.safedb.model.ResultCell
 import com.safedb.model.ResultColumn
 import com.safedb.model.TableRef
+import com.safedb.ui.theme.SafeDbTheme
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -816,6 +823,85 @@ class ExploreUiModelTest {
         assertEquals("0.5", validPositiveBinSize("0.5"))
         listOf(null, "", "   ", "0", "0.0", "-10", "abc").forEach { raw ->
             assertNull(validPositiveBinSize(raw))
+        }
+    }
+
+    @Test
+    fun postgresIntegerColumnsAreNumericAcrossVisualizationAndWorksheet() {
+        val sample =
+            QueryResult(
+                columns =
+                    listOf(
+                        ResultColumn("id", "int8"),
+                        ResultColumn("col_int", "int4"),
+                        ResultColumn("col_small", "int2"),
+                        ResultColumn("col_dec", "numeric"),
+                    ),
+                rows = emptyList(),
+                rowCount = 0,
+                truncated = false,
+                warnings = emptyList(),
+            )
+        val fields = buildExploreFieldOptions(sample, tables = emptyList())
+
+        assertTrue(fields.all { it.category == ColumnCategory.Integer || it.column == "col_dec" })
+        listOf("id", "col_int", "col_small").forEach { col ->
+            val field = fields.first { it.column == col }
+            assertTrue(visualizationXCompatible(ChartType.Scatter, field), "$col scatter X")
+            assertTrue(visualizationXCompatible(ChartType.Histogram, field), "$col histogram X")
+        }
+        assertTrue(isNumericType("int4"))
+        assertTrue(isNumericType("int8"))
+        assertTrue(WorksheetFilterOp.GreaterThan in filterOps("int4"))
+        assertTrue(WorksheetFilterOp.Between in filterOps("int8"))
+    }
+
+    @OptIn(ExperimentalComposeUiApi::class)
+    @Test
+    fun pivotValueCellHoverRevealsViewRowsAndTriggersDrill() {
+        val sample =
+            QueryResult(
+                columns = listOf(ResultColumn("status", "text")),
+                rows = listOf(listOf(ResultCell.text("open"))),
+                rowCount = 1,
+                truncated = false,
+                warnings = emptyList(),
+            )
+        val config =
+            ExploreConfig(
+                rowDimensions = listOf(PivotDimension("status")),
+                measures = listOf(PivotMeasure.countRows()),
+            )
+        val preview = applyExplore(sample, config)
+        var drilled: Triple<String, String, String>? = null
+
+        withComposeScene(
+            width = 720,
+            height = 360,
+            content = {
+                SafeDbTheme(isDark = false) {
+                    ExplorePivotTable(
+                        preview = preview,
+                        config = config,
+                        onConfigChange = {},
+                        onToggleRow = {},
+                        onToggleColumn = {},
+                        onDrill = { rowPath, columnPath, measureAlias ->
+                            drilled = Triple(rowPath, columnPath, measureAlias)
+                        },
+                    )
+                }
+            },
+        ) { scene ->
+            val countCell = scene.requireExact("1")
+            assertNull(scene.findExact("View rows"))
+            scene.sendPointerEvent(PointerEventType.Move, countCell.boundsInRoot.center)
+            scene.settle()
+
+            val viewRows = scene.requireExact("View rows")
+            scene.click(viewRows.boundsInRoot.center)
+            scene.settle()
+            assertEquals("count", drilled?.third)
         }
     }
 

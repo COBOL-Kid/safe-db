@@ -6,11 +6,13 @@ import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.ImageComposeScene
 import androidx.compose.ui.Modifier
 import com.safedb.model.ColumnInfo
+import com.safedb.model.FilterGroup
 import com.safedb.model.FilterLiteral
 import com.safedb.model.FilterNode
 import com.safedb.model.FilterOp
 import com.safedb.model.FilterSpec
 import com.safedb.model.FilterValue
+import com.safedb.model.GroupConnector
 import com.safedb.model.LiteralKind
 import com.safedb.model.TableInfo
 import com.safedb.service.FakeSafeDbServiceSupport
@@ -171,6 +173,34 @@ class FilterRowLayoutTest {
             )
             scene.assertNoHorizontalOverflow(sceneWidth)
         }
+    }
+
+    @Test
+    fun filterListChipWidthsAndFilterNodeCountingBehaveAsExpected() {
+        assertTrue(
+            filterListValueWidthDp(LiteralKind.Text) > filterListValueWidthDp(LiteralKind.Int),
+        )
+        assertEquals(
+            FILTER_SINGLE_VALUE_WIDTH_DP,
+            filterListValueWidthDp(LiteralKind.DateTime),
+        )
+        val nested =
+            FilterGroup(
+                id = "g0",
+                connector = GroupConnector.And,
+                children =
+                    listOf(
+                        FilterNode.Leaf(customerIdInListFilter),
+                        FilterNode.Group(
+                            FilterGroup(
+                                id = "g1",
+                                connector = GroupConnector.Or,
+                                children = listOf(FilterNode.Leaf(betweenFilter)),
+                            ),
+                        ),
+                    ),
+            )
+        assertEquals(3, countFilterNodes(nested))
     }
 }
 

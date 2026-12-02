@@ -3,6 +3,8 @@ package com.safedb.ui
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.dp
 import com.safedb.AppRoute
 import com.safedb.canvas.CanvasPoint
@@ -723,5 +725,133 @@ class BuilderScreenStateTest {
             )
         assertEquals(listOf("1"), capped.literals.map { it.text })
         assertEquals(null, capped.pendingSplit)
+    }
+
+    @Test
+    fun applyInListInputTrimsEdgeWhitespaceWithoutEatingDateTimeInternalSpaces() {
+        val intList =
+            listOf(FilterLiteral(LiteralKind.Int, "1"), FilterLiteral(LiteralKind.Int, ""))
+        assertEquals(
+            listOf("1", "3"),
+            applyInListInput(intList, 1, " 3", splitOnComma = true).map { it.text },
+        )
+        assertEquals(
+            listOf("1", "3"),
+            applyInListInput(intList, 1, " 3 ", splitOnComma = true).map { it.text },
+        )
+        assertEquals(
+            listOf("1", ""),
+            applyInListInput(intList, 1, " ", splitOnComma = true).map { it.text },
+        )
+        assertEquals(
+            listOf("1", "1 2"),
+            applyInListInput(intList, 1, "1 2", splitOnComma = true).map { it.text },
+        )
+
+        val dateTimeList =
+            listOf(
+                FilterLiteral(LiteralKind.DateTime, "2025-07-03 09:12:00"),
+                FilterLiteral(LiteralKind.DateTime, ""),
+            )
+        assertEquals(
+            listOf("2025-07-03 09:12:00", "2025-07-04"),
+            applyInListInput(dateTimeList, 1, " 2025-07-04", splitOnComma = true).map { it.text },
+        )
+        assertEquals(
+            listOf("2025-07-03 09:12:00", "2025-07-03 "),
+            applyInListInput(dateTimeList, 1, "2025-07-03 ", splitOnComma = true).map { it.text },
+        )
+
+        val textList = listOf(FilterLiteral(LiteralKind.Text, ""))
+        assertEquals(
+            listOf(" foo "),
+            applyInListInput(textList, 0, " foo ", splitOnComma = false).map { it.text },
+        )
+    }
+
+    @Test
+    fun applyInListEditTrimsSpacesAfterCommasAcrossBothTypingPaths() {
+        // Focus-transferred typing: "1, 2, 3" typed into whichever chip is focused last.
+        var focusTransferred = listOf(FilterLiteral(LiteralKind.Int, ""))
+        focusTransferred =
+            applyInListEdit(focusTransferred, 0, "1,", splitOnComma = true, pendingSplit = null)
+                .literals
+        focusTransferred =
+            applyInListEdit(focusTransferred, 1, " ", splitOnComma = true, pendingSplit = null)
+                .literals
+        focusTransferred =
+            applyInListEdit(focusTransferred, 1, "2,", splitOnComma = true, pendingSplit = null)
+                .literals
+        focusTransferred =
+            applyInListEdit(focusTransferred, 2, " ", splitOnComma = true, pendingSplit = null)
+                .literals
+        focusTransferred =
+            applyInListEdit(focusTransferred, 2, "3", splitOnComma = true, pendingSplit = null)
+                .literals
+        assertEquals(listOf("1", "2", "3"), focusTransferred.map { it.text })
+
+        // Fast-burst typing forwarded from chip 0 via PendingInListSplit.
+        var literals = listOf(FilterLiteral(LiteralKind.Int, ""))
+        var pending: PendingInListSplit? = null
+        var fieldTextAt0 = ""
+        for (ch in "1, 2, 3") {
+            val result =
+                applyInListEdit(
+                    literals = literals,
+                    index = 0,
+                    text = fieldTextAt0 + ch,
+                    splitOnComma = true,
+                    pendingSplit = pending,
+                )
+            literals = result.literals
+            pending = result.pendingSplit
+            fieldTextAt0 = result.literals[0].text
+        }
+        assertEquals(listOf("1", "2", "3"), literals.map { it.text })
+
+        // Fast-burst DateTime IN typing preserves date/time space and strips post-comma space.
+        var dtLiterals = listOf(FilterLiteral(LiteralKind.DateTime, ""))
+        var dtPending: PendingInListSplit? = null
+        var dtFieldTextAt0 = ""
+        for (ch in "2025-07-03 09:12:00, 2025-07-04 10:00:00") {
+            val result =
+                applyInListEdit(
+                    literals = dtLiterals,
+                    index = 0,
+                    text = dtFieldTextAt0 + ch,
+                    splitOnComma = true,
+                    pendingSplit = dtPending,
+                )
+            dtLiterals = result.literals
+            dtPending = result.pendingSplit
+            dtFieldTextAt0 = result.literals[0].text
+        }
+        assertEquals(
+            listOf("2025-07-03 09:12:00", "2025-07-04 10:00:00"),
+            dtLiterals.map { it.text },
+        )
+    }
+
+    @Test
+    fun resolveAcceptedTextFieldValuePreservesCursorWhenTrimmingWhitespace() {
+        val unchanged = TextFieldValue("123", TextRange(1))
+        assertEquals(unchanged, resolveAcceptedTextFieldValue(unchanged, "123"))
+
+        assertEquals(
+            TextFieldValue("123", TextRange(0)),
+            resolveAcceptedTextFieldValue(TextFieldValue(" 123", TextRange(1)), "123"),
+        )
+        assertEquals(
+            TextFieldValue("123", TextRange(3)),
+            resolveAcceptedTextFieldValue(TextFieldValue("123 ", TextRange(4)), "123"),
+        )
+        assertEquals(
+            TextFieldValue("45 123", TextRange(3)),
+            resolveAcceptedTextFieldValue(TextFieldValue(" 45 123", TextRange(4)), "45 123"),
+        )
+        assertEquals(
+            TextFieldValue("1", TextRange(1)),
+            resolveAcceptedTextFieldValue(TextFieldValue("1,", TextRange(2)), "1"),
+        )
     }
 }

@@ -191,8 +191,12 @@ internal fun SchemaMapScreen(
                     buildString {
                         append(connection.database)
                         if (selectedSchema != null) append(" · $selectedSchema")
-                        if (tableCount > 0)
-                            append(" · $tableCount tables · $relationshipCount relationships")
+                        if (tableCount > 0) {
+                            append(
+                                " · ${pluralCount(tableCount, "table", "tables")} · " +
+                                    pluralCount(relationshipCount, "relationship", "relationships"),
+                            )
+                        }
                     }
                 },
             connection = connection,
@@ -905,7 +909,8 @@ private fun SchemaTableNode(
                         overflow = TextOverflow.Ellipsis,
                     )
                     Text(
-                        "${table.columns.size} columns · ${table.indexes.size} indexes",
+                        "${pluralCount(table.columns.size, "column", "columns")} · " +
+                            pluralCount(table.indexes.size, "index", "indexes"),
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -1305,3 +1310,6 @@ private fun SchemaMapTooltip(text: String, content: @Composable () -> Unit) {
         content = content,
     )
 }
+
+internal fun pluralCount(count: Int, singular: String, plural: String): String =
+    "$count ${if (count == 1) singular else plural}"

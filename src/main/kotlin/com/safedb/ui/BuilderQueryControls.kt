@@ -44,6 +44,7 @@ import androidx.compose.material3.TooltipBox
 import androidx.compose.material3.TooltipDefaults
 import androidx.compose.material3.rememberTooltipState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -51,6 +52,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
@@ -81,6 +83,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.safedb.AppRoute
+import com.safedb.model.FilterGroup
+import com.safedb.model.FilterNode
 import com.safedb.model.GroupSpec
 import com.safedb.model.JoinSpec
 import com.safedb.model.SortDirection
@@ -137,6 +141,14 @@ internal fun builderFilterPanelMaxHeight(workspaceHeight: Dp): Dp {
     return minOf(QueryControlsMaxHeight, budget)
 }
 
+internal fun countFilterNodes(group: FilterGroup): Int =
+    group.children.sumOf { child ->
+        when (child) {
+            is FilterNode.Leaf -> 1
+            is FilterNode.Group -> 1 + countFilterNodes(child.group)
+        }
+    }
+
 @Composable
 internal fun BuilderQueryChrome(
     queryViewModel: QueryViewModel,
@@ -175,6 +187,20 @@ internal fun BuilderQueryChrome(
                 val filterScroll = rememberScrollState()
                 val density = LocalDensity.current
                 var filterViewportHeightPx by remember { mutableIntStateOf(0) }
+                val filterNodeCount = countFilterNodes(queryViewModel.filters)
+                var previousNodeCount by remember { mutableIntStateOf(filterNodeCount) }
+                var pendingScrollToBottom by remember { mutableStateOf(false) }
+                if (filterNodeCount > previousNodeCount) {
+                    pendingScrollToBottom = true
+                }
+                previousNodeCount = filterNodeCount
+                LaunchedEffect(pendingScrollToBottom, filterScroll.maxValue) {
+                    if (pendingScrollToBottom) {
+                        withFrameNanos {}
+                        filterScroll.scrollTo(filterScroll.maxValue)
+                        pendingScrollToBottom = false
+                    }
+                }
                 val showFilterScrollbar =
                     shouldShowMenuScrollbar(filterViewportHeightPx, filterScroll.maxValue)
                 Box(

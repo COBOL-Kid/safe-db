@@ -46,6 +46,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
@@ -444,6 +445,7 @@ private fun PivotValueCell(
 ) {
     val interactionSource = remember { MutableInteractionSource() }
     val hovered by interactionSource.collectIsHoveredAsState()
+    val showDrillAction = drillable && hovered
     Box(
         modifier =
             Modifier.width(widthDp.dp).hoverable(interactionSource).pointerInput(Unit) {
@@ -451,7 +453,10 @@ private fun PivotValueCell(
             },
     ) {
         Text(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 7.dp),
+            modifier =
+                Modifier.fillMaxWidth()
+                    .alpha(if (showDrillAction) 0f else 1f)
+                    .padding(horizontal = 12.dp, vertical = 7.dp),
             text = text,
             style =
                 DataMono.copy(
@@ -462,10 +467,14 @@ private fun PivotValueCell(
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
-        if (drillable && hovered) {
+        if (showDrillAction) {
             TextButton(
                 onClick = onDrill,
-                modifier = Modifier.align(Alignment.CenterEnd).padding(end = 4.dp).height(24.dp),
+                modifier =
+                    Modifier.align(Alignment.CenterEnd)
+                        .padding(end = 4.dp)
+                        .height(24.dp)
+                        .pointerHoverIcon(PointerIcon.Hand),
                 contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
             ) {
                 Text("View rows", style = MaterialTheme.typography.labelSmall)

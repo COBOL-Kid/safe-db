@@ -22,7 +22,10 @@ import com.safedb.model.ColumnInfo
 import com.safedb.model.Dialect
 import com.safedb.model.Schema
 import com.safedb.model.TableInfo
+import com.safedb.query.sql.SqlCompletionItem
+import com.safedb.query.sql.SqlCompletionKind
 import com.safedb.query.sql.SqlCompletionRequest
+import com.safedb.query.sql.SqlCompletionResult
 import com.safedb.ui.components.PrimaryButton
 import com.safedb.ui.theme.SafeDbTheme
 import kotlin.test.Test
@@ -169,6 +172,79 @@ class SqlEditorCompletionStateTest {
             scene.settle()
             assertEquals("SELECT id FROM public.", value.text)
             assertNotNull(scene.findContaining("T, users"))
+        }
+    }
+
+    @Test
+    fun exactCompletionMatchIgnoresCaseAndRejectsPartialOrOutOfBoundsSpans() {
+        val item = SqlCompletionItem("users", "users", SqlCompletionKind.Table, "public")
+        assertTrue(
+            isExactCompletionMatch(
+                "SELECT id FROM USERS",
+                SqlCompletionResult(listOf(item), replaceStart = 15, replaceEnd = 20),
+                item,
+            ),
+        )
+        assertFalse(
+            isExactCompletionMatch(
+                "SELECT id FROM u",
+                SqlCompletionResult(listOf(item), replaceStart = 15, replaceEnd = 16),
+                item,
+            ),
+        )
+        assertFalse(
+            isExactCompletionMatch(
+                "SELECT",
+                SqlCompletionResult(listOf(item), replaceStart = 0, replaceEnd = 12),
+                item,
+            ),
+        )
+    }
+
+    @OptIn(ExperimentalComposeUiApi::class, InternalComposeUiApi::class)
+    @Test
+    fun enterOnExactCompletionMatchClosesPopupWithoutSwallowingNewlineAndTabStillAccepts() {
+        var value by mutableStateOf(TextFieldValue("SELECT id FROM u", TextRange(16)))
+        withComposeScene(
+            width = 640,
+            height = 360,
+            content = {
+                SafeDbTheme(isDark = false) {
+                    SqlEditor(
+                        value = value,
+                        onValueChange = { value = it },
+                        dialect = Dialect.Postgres,
+                        schema = schema,
+                        defaultSchema = "public",
+                        enabled = true,
+                        onRun = {},
+                        modifier = Modifier.fillMaxWidth().height(200.dp),
+                    )
+                }
+            },
+        ) { scene ->
+            val editor = scene.requireContaining("SELECT id FROM u")
+            editor.config[SemanticsActions.RequestFocus].action!!.invoke()
+            scene.settle()
+
+            // Partial match: Tab completes "users".
+            scene.sendKeyEvent(KeyEvent(Key.Spacebar, KeyEventType.KeyDown, isCtrlPressed = true))
+            scene.settle()
+            assertNotNull(scene.findContaining("T, users"))
+            scene.sendKeyEvent(KeyEvent(Key.Tab, KeyEventType.KeyDown))
+            scene.settle()
+            assertEquals("SELECT id FROM users", value.text)
+            assertNull(scene.findContaining("T, users"))
+
+            // Exact match with popup open: Enter closes popup and does not replace text, leaving
+            // Enter free for newline.
+            scene.sendKeyEvent(KeyEvent(Key.Spacebar, KeyEventType.KeyDown, isCtrlPressed = true))
+            scene.settle()
+            assertNotNull(scene.findContaining("T, users"))
+            scene.sendKeyEvent(KeyEvent(Key.Enter, KeyEventType.KeyDown))
+            scene.settle()
+            assertNull(scene.findContaining("T, users"))
+            assertEquals("SELECT id FROM users\n", value.text)
         }
     }
 }

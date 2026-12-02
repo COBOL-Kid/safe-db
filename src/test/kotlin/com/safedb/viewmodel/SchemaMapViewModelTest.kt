@@ -3,6 +3,7 @@ package com.safedb.viewmodel
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
+import com.safedb.ui.pluralCount
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -98,5 +99,14 @@ class SchemaMapViewModelTest {
         viewModel.focus(Rect(100f, 50f, 300f, 150f), Size(800f, 600f))
         // center=(200,100) at zoom=2 -> pan=(400 - 400, 300 - 200) = (0, 100)
         assertEquals(Offset(0f, 100f), viewModel.pan)
+    }
+
+    @Test
+    fun pluralCountFormatsZeroOneAndManyCleanly() {
+        assertEquals("0 relationships", pluralCount(0, "relationship", "relationships"))
+        assertEquals("1 relationship", pluralCount(1, "relationship", "relationships"))
+        assertEquals("2 relationships", pluralCount(2, "relationship", "relationships"))
+        assertEquals("1 index", pluralCount(1, "index", "indexes"))
+        assertEquals("3 indexes", pluralCount(3, "index", "indexes"))
     }
 }

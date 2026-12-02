@@ -78,6 +78,8 @@ import com.safedb.explore.WorksheetCalculation
 import com.safedb.explore.WorksheetColumnLayout
 import com.safedb.explore.WorksheetConfig
 import com.safedb.explore.WorksheetDisplayColumn
+import com.safedb.explore.WorksheetFilter
+import com.safedb.explore.WorksheetFilterOp
 import com.safedb.explore.WorksheetPreview
 import com.safedb.explore.WorksheetProjectedRow
 import com.safedb.explore.WorksheetRowKind
@@ -267,12 +269,17 @@ internal fun ExploreWorksheet(
             WorksheetTable(
                 config = config,
                 preview = preview,
+                tables = tables,
                 onColumnLayoutChange = onColumnLayoutChange,
                 onSort = { ref ->
                     onConfigChange(config.copy(sorts = cycleSort(config.sorts, ref)))
                 },
                 onGroup = { column -> editingGroup = column },
                 onFilter = { column -> editingFilter = column },
+                onRemoveFilter = { filter ->
+                    onConfigChange(config.copy(filters = config.filters - filter))
+                },
+                onClearFilters = { onConfigChange(config.copy(filters = emptyList())) },
                 onToggleGroup = onToggleGroup,
                 modifier = Modifier.weight(1f).fillMaxWidth(),
             )
@@ -285,10 +292,13 @@ internal fun ExploreWorksheet(
 private fun WorksheetTable(
     config: WorksheetConfig,
     preview: WorksheetPreview,
+    tables: List<TableRef>,
     onColumnLayoutChange: (List<WorksheetColumnLayout>) -> Unit,
     onSort: (WorksheetValueRef) -> Unit,
     onGroup: (String) -> Unit,
     onFilter: (String) -> Unit,
+    onRemoveFilter: (WorksheetFilter) -> Unit,
+    onClearFilters: () -> Unit,
     onToggleGroup: (String) -> Unit,
     modifier: Modifier,
 ) {
@@ -304,12 +314,21 @@ private fun WorksheetTable(
     val groupColumnWidth = if (projection.hasRowLabels) WorksheetGroupColumnWidth else 0
     val tableWidth =
         (visibleColumns.sumOf { widths.getValue(it.id) } + groupColumnWidth).coerceAtLeast(1)
+    val columnLabels =
+        remember(preview.columns, tables) {
+            preview.columns.associate { (it.sourceColumn ?: it.id) to it.label }
+        }
 
     Column(modifier = modifier) {
         WorksheetColumnMenu(
             columns = resolvedColumns,
             naturalColumns = preview.columns,
             onLayoutChange = onColumnLayoutChange,
+            filters = config.filters,
+            columnLabel = { column -> columnLabels[column] ?: displayColumnLabel(column, tables) },
+            onEditFilter = onFilter,
+            onRemoveFilter = onRemoveFilter,
+            onClearFilters = onClearFilters,
         )
         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
         if (visibleColumns.isEmpty()) {
@@ -528,6 +547,11 @@ private fun WorksheetColumnMenu(
     columns: List<com.safedb.explore.ResolvedWorksheetColumn>,
     naturalColumns: List<WorksheetDisplayColumn>,
     onLayoutChange: (List<WorksheetColumnLayout>) -> Unit,
+    filters: List<WorksheetFilter> = emptyList(),
+    columnLabel: (String) -> String = { it },
+    onEditFilter: (String) -> Unit = {},
+    onRemoveFilter: (WorksheetFilter) -> Unit = {},
+    onClearFilters: () -> Unit = {},
 ) {
     var expanded by remember { mutableStateOf(false) }
     var draggedIndex by remember { mutableStateOf<Int?>(null) }
@@ -541,6 +565,7 @@ private fun WorksheetColumnMenu(
     Row(
         modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         Box {
             TextButton(onClick = { expanded = true }) {
@@ -745,8 +770,96 @@ private fun WorksheetColumnMenu(
                 }
             }
         }
+        if (filters.isNotEmpty()) {
+            Row(
+                modifier = Modifier.weight(1f).horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                filters.forEach { filter ->
+                    val label = columnLabel(filter.column)
+                    WorksheetActiveFilterChip(
+                        summary = worksheetFilterSummary(filter, label),
+                        columnLabel = label,
+                        onEdit = { onEditFilter(filter.column) },
+                        onRemove = { onRemoveFilter(filter) },
+                    )
+                }
+                if (filters.size > 1) {
+                    TextButton(
+                        onClick = onClearFilters,
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                    ) {
+                        Text("Clear filters", style = MaterialTheme.typography.labelSmall)
+                    }
+                }
+            }
+        }
     }
 }
+
+@Composable
+private fun WorksheetActiveFilterChip(
+    summary: String,
+    columnLabel: String,
+    onEdit: () -> Unit,
+    onRemove: () -> Unit,
+) {
+    Surface(
+        shape = RoundedCornerShape(2.dp),
+        color = SafeDbTheme.colors.accentContainer,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+        onClick = onEdit,
+    ) {
+        Row(
+            modifier = Modifier.padding(start = 8.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Icon(
+                Icons.Default.FilterAlt,
+                contentDescription = null,
+                modifier = Modifier.size(13.dp),
+                tint = SafeDbTheme.colors.actionPrimary,
+            )
+            Text(
+                summary,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.widthIn(max = 220.dp),
+            )
+            Icon(
+                Icons.Default.Close,
+                contentDescription = "Remove filter on $columnLabel",
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier =
+                    Modifier.size(16.dp)
+                        .clickable(onClick = onRemove)
+                        .pointerHoverIcon(PointerIcon.Hand)
+                        .padding(1.dp),
+            )
+        }
+    }
+}
+
+internal fun worksheetFilterSummary(filter: WorksheetFilter, columnLabel: String): String =
+    when (filter.op) {
+        WorksheetFilterOp.Members -> "$columnLabel: ${filter.includedKeys.size} selected"
+        WorksheetFilterOp.Equals -> "$columnLabel = ${filter.value}"
+        WorksheetFilterOp.NotEquals -> "$columnLabel != ${filter.value}"
+        WorksheetFilterOp.Contains -> "$columnLabel contains ${filter.value}"
+        WorksheetFilterOp.StartsWith -> "$columnLabel starts with ${filter.value}"
+        WorksheetFilterOp.EndsWith -> "$columnLabel ends with ${filter.value}"
+        WorksheetFilterOp.GreaterThan -> "$columnLabel > ${filter.value}"
+        WorksheetFilterOp.GreaterThanOrEqual -> "$columnLabel >= ${filter.value}"
+        WorksheetFilterOp.LessThan -> "$columnLabel < ${filter.value}"
+        WorksheetFilterOp.LessThanOrEqual -> "$columnLabel <= ${filter.value}"
+        WorksheetFilterOp.Between -> "$columnLabel: ${filter.value}–${filter.secondValue.orEmpty()}"
+        WorksheetFilterOp.IsNull -> "$columnLabel is null"
+        WorksheetFilterOp.IsNotNull -> "$columnLabel is not null"
+    }
 
 @Composable
 private fun WorksheetHeader(
@@ -800,6 +913,19 @@ private fun WorksheetHeader(
                             color = SafeDbTheme.colors.actionPrimary,
                         )
                     }
+                }
+            }
+            if (filtered && onFilter != null) {
+                IconButton(
+                    onClick = onFilter,
+                    modifier = Modifier.size(22.dp).pointerHoverIcon(PointerIcon.Hand),
+                ) {
+                    Icon(
+                        Icons.Default.FilterAlt,
+                        contentDescription = "Edit filter on ${column.label}",
+                        modifier = Modifier.size(14.dp),
+                        tint = SafeDbTheme.colors.actionPrimary,
+                    )
                 }
             }
             Box {

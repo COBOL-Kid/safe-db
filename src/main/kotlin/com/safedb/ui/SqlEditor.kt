@@ -50,6 +50,7 @@ import com.safedb.model.Schema
 import com.safedb.query.sql.SqlCompletionItem
 import com.safedb.query.sql.SqlCompletionKind
 import com.safedb.query.sql.SqlCompletionRequest
+import com.safedb.query.sql.SqlCompletionResult
 import com.safedb.query.sql.sqlCompletions
 import com.safedb.ui.theme.DataMono
 import com.safedb.ui.theme.SafeDbTheme
@@ -167,9 +168,23 @@ internal fun SqlEditor(
                                 selectedIndex = (selectedIndex - 1).coerceAtLeast(0)
                                 true
                             }
-                            popupVisible && (event.key == Key.Enter || event.key == Key.Tab) -> {
+                            popupVisible && event.key == Key.Tab -> {
                                 items.getOrNull(selectedIndex)?.let(::applyCompletion)
                                 true
+                            }
+                            popupVisible && event.key == Key.Enter -> {
+                                val selected = items.getOrNull(selectedIndex)
+                                if (
+                                    selected != null &&
+                                        completion != null &&
+                                        isExactCompletionMatch(value.text, completion, selected)
+                                ) {
+                                    completionOpen = false
+                                    false
+                                } else {
+                                    selected?.let(::applyCompletion)
+                                    true
+                                }
                             }
                             popupVisible && event.key == Key.Escape -> {
                                 completionOpen = false
@@ -227,6 +242,23 @@ internal fun SqlEditor(
 }
 
 private val VisualTransformationNone = androidx.compose.ui.text.input.VisualTransformation.None
+
+internal fun isExactCompletionMatch(
+    text: String,
+    result: SqlCompletionResult,
+    item: SqlCompletionItem,
+): Boolean {
+    if (
+        result.replaceStart < 0 ||
+            result.replaceEnd > text.length ||
+            result.replaceStart > result.replaceEnd
+    ) {
+        return false
+    }
+    return text
+        .substring(result.replaceStart, result.replaceEnd)
+        .equals(item.insertText, ignoreCase = true)
+}
 
 // Digits must not open the popup (`1.` / `1.0`); `.` only after a name or quote closer.
 // After whitespace, open only when the context yields real suggestions (tables/columns) —

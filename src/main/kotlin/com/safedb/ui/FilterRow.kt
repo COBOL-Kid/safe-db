@@ -32,6 +32,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -148,7 +149,15 @@ internal fun applyInListInput(
 ): List<FilterLiteral> {
     val targetKind = literals.getOrNull(index)?.kind ?: LiteralKind.Text
     if (!splitOnComma || ',' !in text) {
-        return literals.mapIndexed { i, lit -> if (i == index) lit.copy(text = text) else lit }
+        val normalized =
+            when {
+                !splitOnComma -> text
+                targetKind == LiteralKind.DateTime -> text.trimStart()
+                else -> text.trim()
+            }
+        return literals.mapIndexed { i, lit ->
+            if (i == index) lit.copy(text = normalized) else lit
+        }
     }
     val trailingComma = text.trimEnd().endsWith(',')
     val parts = text.split(',').map { it.trim() }.filter { it.isNotEmpty() }
@@ -404,7 +413,7 @@ fun FilterRow(
                                     )
                                     result.literals.getOrNull(index)?.text.orEmpty()
                                 },
-                                modifier = Modifier.width(FILTER_LIST_VALUE_WIDTH_DP.dp),
+                                modifier = Modifier.width(filterListValueWidthDp(literal.kind).dp),
                                 placeholder =
                                     if (literal.kind != LiteralKind.Text) "value, …" else "value",
                                 contentDescription =
@@ -546,6 +555,21 @@ private fun CompactSelectSurface(
     }
 }
 
+internal fun resolveAcceptedTextFieldValue(
+    next: TextFieldValue,
+    accepted: String,
+): TextFieldValue {
+    if (accepted == next.text) return next
+    val trimmedStart = next.text.trimStart()
+    val leadingTrimmed = next.text.length - trimmedStart.length
+    if (accepted == trimmedStart || accepted == trimmedStart.trimEnd()) {
+        val start = (next.selection.start - leadingTrimmed).coerceIn(0, accepted.length)
+        val end = (next.selection.end - leadingTrimmed).coerceIn(0, accepted.length)
+        return TextFieldValue(accepted, TextRange(start, end))
+    }
+    return TextFieldValue(accepted, TextRange(accepted.length))
+}
+
 @Composable
 private fun CompactTextInput(
     value: String,
@@ -558,11 +582,11 @@ private fun CompactTextInput(
 ) {
     val textStyle =
         MaterialTheme.typography.labelSmall.copy(color = MaterialTheme.colorScheme.onSurface)
-    var textFieldValue by remember {
-        mutableStateOf(TextFieldValue(value, TextRange(value.length)))
-    }
+    var focused by remember { mutableStateOf(false) }
+    var textFieldValue by remember { mutableStateOf(TextFieldValue(value, TextRange.Zero)) }
     if (textFieldValue.text != value) {
-        textFieldValue = TextFieldValue(value, TextRange(value.length))
+        textFieldValue =
+            TextFieldValue(value, if (focused) TextRange(value.length) else TextRange.Zero)
     }
     Box(
         modifier =
@@ -581,15 +605,19 @@ private fun CompactTextInput(
                             onValueChange(next.text)
                             next.text
                         }
-                textFieldValue =
-                    if (accepted == next.text) next
-                    else TextFieldValue(accepted, TextRange(accepted.length))
+                textFieldValue = resolveAcceptedTextFieldValue(next, accepted)
             },
             singleLine = true,
             textStyle = textStyle,
             cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
             modifier =
                 Modifier.fillMaxWidth()
+                    .onFocusChanged { state ->
+                        focused = state.isFocused
+                        if (!state.isFocused && textFieldValue.selection != TextRange.Zero) {
+                            textFieldValue = textFieldValue.copy(selection = TextRange.Zero)
+                        }
+                    }
                     .then(
                         if (focusRequester != null) Modifier.focusRequester(focusRequester)
                         else Modifier,
@@ -631,6 +659,13 @@ private fun CompactIconButton(
     }
 }
 
+internal fun filterListValueWidthDp(kind: LiteralKind): Int =
+    when (kind) {
+        LiteralKind.DateTime -> FILTER_SINGLE_VALUE_WIDTH_DP
+        LiteralKind.Text -> FILTER_LIST_TEXT_VALUE_WIDTH_DP
+        else -> FILTER_LIST_VALUE_WIDTH_DP
+    }
+
 // Space-separated timestamps such as "2025-07-03 09:12:00" are 19 characters.
 // BETWEEN reuses this width so from/and/to stay fully readable when the pair wraps.
 internal const val FILTER_SINGLE_VALUE_WIDTH_DP = 176
@@ -640,4 +675,5 @@ internal const val FILTER_COLUMN_DROPDOWN_WIDTH_DP = 140
 // "Op:" + BETWEEN + the dropdown arrow need this width; shorter labels still ellipsize.
 internal const val FILTER_OP_DROPDOWN_WIDTH_DP = 128
 private const val FILTER_LIST_VALUE_WIDTH_DP = 96
+private const val FILTER_LIST_TEXT_VALUE_WIDTH_DP = 132
 private const val FILTER_BOOL_VALUE_WIDTH_DP = 80
