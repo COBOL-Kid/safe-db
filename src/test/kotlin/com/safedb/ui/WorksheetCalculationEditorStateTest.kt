@@ -2,12 +2,20 @@ package com.safedb.ui
 
 import com.safedb.explore.WorksheetAggregateFn
 import com.safedb.explore.WorksheetCalculation
+import com.safedb.explore.WorksheetConfig
 import com.safedb.explore.WorksheetGrain
+import com.safedb.explore.WorksheetGroup
+import com.safedb.explore.WorksheetValueRef
+import com.safedb.explore.WorksheetWindowFn
 import com.safedb.explore.displayColumnLabels
+import com.safedb.model.QueryResult
 import com.safedb.model.ResultColumn
 import com.safedb.model.TableRef
+import com.safedb.ui.theme.SafeDbTheme
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 
 class WorksheetCalculationEditorStateTest {
     @Test
@@ -81,5 +89,195 @@ class WorksheetCalculationEditorStateTest {
                 tables = tables,
             ),
         )
+    }
+
+    @Test
+    fun windowRestartColumnsHandleGrandTotalGroupRowsDetailRowsAndUnknownGroups() {
+        val groups = listOf("region", "status", "tier")
+
+        assertEquals(emptyList(), windowRestartColumns(groups, "", WorksheetGrain.DetailRows))
+        assertEquals(emptyList(), windowRestartColumns(groups, "", WorksheetGrain.GroupRows))
+        assertEquals(
+            emptyList(),
+            windowRestartColumns(groups, "missing", WorksheetGrain.DetailRows),
+        )
+
+        assertEquals(emptyList(), windowRestartColumns(groups, "region", WorksheetGrain.GroupRows))
+        assertEquals(
+            listOf("region"),
+            windowRestartColumns(groups, "status", WorksheetGrain.GroupRows),
+        )
+        assertEquals(
+            listOf("region"),
+            windowRestartColumns(groups, "region", WorksheetGrain.DetailRows),
+        )
+        assertEquals(
+            listOf("region", "status"),
+            windowRestartColumns(groups, "status", WorksheetGrain.DetailRows),
+        )
+    }
+
+    @Test
+    fun initialCalculationSourceAndGroupColumnPreserveGrandTotalAndCountRowsOnEdit() {
+        val groups = listOf("region", "status")
+
+        assertEquals("", initialCalculationSource(null, ""))
+        assertEquals("amount", initialCalculationSource(null, "amount"))
+        assertEquals("status", initialCalculationGroupColumn(null, groups))
+
+        val countRowsGrandTotal =
+            WorksheetCalculation.Aggregate(
+                id = "c1",
+                label = "Rows",
+                fn = WorksheetAggregateFn.Count,
+                sourceColumn = null,
+                groupColumn = null,
+            )
+        assertEquals("", initialCalculationSource(countRowsGrandTotal, "amount"))
+        assertEquals("", initialCalculationGroupColumn(countRowsGrandTotal, groups))
+
+        val windowGrandTotal =
+            WorksheetCalculation.Window(
+                id = "w1",
+                label = "Running",
+                fn = WorksheetWindowFn.RunningTotal,
+                source = WorksheetValueRef.Column("amount"),
+                grain = WorksheetGrain.GroupRows,
+                groupColumn = null,
+            )
+        assertEquals("amount", initialCalculationSource(windowGrandTotal, "qty"))
+        assertEquals("", initialCalculationGroupColumn(windowGrandTotal, groups))
+
+        val groupFormulaGrandTotal =
+            WorksheetCalculation.GroupFormula(
+                id = "gf1",
+                label = "Margin",
+                formula = "[c1] * 2",
+                groupColumn = null,
+            )
+        assertEquals("", initialCalculationGroupColumn(groupFormulaGrandTotal, groups))
+    }
+
+    @Test
+    fun windowSourceCalculationOptionsExcludeSelfTransitiveDependentsAndSurviveExistingCycles() {
+        val agg1 =
+            WorksheetCalculation.Aggregate(
+                id = "agg1",
+                label = "Total",
+                fn = WorksheetAggregateFn.Sum,
+                sourceColumn = "amount",
+            )
+        val gf1 =
+            WorksheetCalculation.GroupFormula(
+                id = "gf1",
+                label = "Margin",
+                formula = "[Total] * 2",
+            )
+        val w1 =
+            WorksheetCalculation.Window(
+                id = "w1",
+                label = "W1",
+                fn = WorksheetWindowFn.RunningTotal,
+                source = WorksheetValueRef.Column("amount"),
+            )
+        val w2 =
+            WorksheetCalculation.Window(
+                id = "w2",
+                label = "W2",
+                fn = WorksheetWindowFn.RankDescending,
+                source = WorksheetValueRef.Calculation("w1"),
+            )
+        val w3 =
+            WorksheetCalculation.Window(
+                id = "w3",
+                label = "W3",
+                fn = WorksheetWindowFn.PercentOfTotal,
+                source = WorksheetValueRef.Calculation("w2"),
+            )
+        val rf1 = WorksheetCalculation.RowFormula("rf1", "Net", "[amount] - 1")
+        val rf2 = WorksheetCalculation.RowFormula("rf2", "Double Net", "[Net] * 2")
+        val cycA =
+            WorksheetCalculation.Window(
+                id = "cycA",
+                label = "CycA",
+                fn = WorksheetWindowFn.RunningTotal,
+                source = WorksheetValueRef.Calculation("cycB"),
+            )
+        val cycB =
+            WorksheetCalculation.Window(
+                id = "cycB",
+                label = "CycB",
+                fn = WorksheetWindowFn.RunningTotal,
+                source = WorksheetValueRef.Calculation("cycA"),
+            )
+
+        val w1Options =
+            windowSourceCalculationOptions(
+                listOf(agg1, gf1, w1, w2, w3, rf1, rf2, cycA, cycB),
+                "w1",
+            )
+        assertEquals(listOf("agg1", "gf1", "rf1", "rf2", "cycA", "cycB"), w1Options)
+
+        val agg1Options = windowSourceCalculationOptions(listOf(agg1, gf1, w1, rf1, rf2), "agg1")
+        assertEquals(listOf("w1", "rf1", "rf2"), agg1Options)
+
+        val rf1Options = windowSourceCalculationOptions(listOf(agg1, gf1, rf1, rf2), "rf1")
+        assertEquals(listOf("agg1", "gf1"), rf1Options)
+    }
+
+    @Test
+    fun reopeningCountRowsGrandTotalAggregatePreservesNullSourceAndNullGroupOnApply() {
+        val sample =
+            QueryResult(
+                columns =
+                    listOf(
+                        ResultColumn("status", "varchar"),
+                        ResultColumn("amount", "decimal"),
+                    ),
+                rows = emptyList(),
+                rowCount = 0,
+                truncated = false,
+                warnings = emptyList(),
+            )
+        val existing =
+            WorksheetCalculation.Aggregate(
+                id = "agg_rows",
+                label = "Row count",
+                fn = WorksheetAggregateFn.Count,
+                sourceColumn = null,
+                groupColumn = null,
+            )
+        val config =
+            WorksheetConfig(
+                groups = listOf(WorksheetGroup("g1", "status")),
+                calculations = listOf(existing),
+            )
+        var saved: WorksheetCalculation? = null
+
+        withComposeScene(
+            width = 480,
+            height = 760,
+            content = {
+                SafeDbTheme(isDark = false) {
+                    WorksheetCalculationEditor(
+                        sample = sample,
+                        config = config,
+                        existing = existing,
+                        onSave = { calc, _ -> saved = calc },
+                        onCancel = {},
+                    )
+                }
+            },
+        ) { scene ->
+            val apply = scene.requireExact("Apply")
+            scene.click(apply.boundsInRoot.center)
+            scene.settle()
+        }
+
+        val updated = saved as? WorksheetCalculation.Aggregate
+        assertNotNull(updated)
+        assertEquals(WorksheetAggregateFn.Count, updated.fn)
+        assertNull(updated.sourceColumn)
+        assertNull(updated.groupColumn)
     }
 }

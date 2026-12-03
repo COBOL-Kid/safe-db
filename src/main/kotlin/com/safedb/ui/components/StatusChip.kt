@@ -38,6 +38,8 @@ fun StatusChip(
             text = text,
             color = content,
             style = MaterialTheme.typography.labelSmall,
+            maxLines = 1,
+            softWrap = false,
             modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
         )
     }

@@ -200,6 +200,73 @@ class TypesTest {
         assertEquals(first.credentialFingerprint(), reordered.credentialFingerprint())
         assertNotEquals(first.credentialFingerprint(), changed.credentialFingerprint())
     }
+
+    @Test
+    fun validateEnforcesHostAndDatabaseSafetyAcrossAllDialects() {
+        for (dialect in Dialect.entries) {
+            val base =
+                sampleConnection()
+                    .copy(
+                        dialect = dialect,
+                        port =
+                            when (dialect) {
+                                Dialect.Postgres -> 5432
+                                Dialect.MySql -> 3306
+                                Dialect.Mssql -> 1433
+                                Dialect.Oracle -> 1521
+                                Dialect.Db2 -> 50000
+                            },
+                    )
+            assertTrue(base.copy(host = "::1").validate().isSuccess, "$dialect ::1")
+            assertTrue(base.copy(host = "db-1.example.com").validate().isSuccess, "$dialect host")
+
+            for (badHost in listOf("db\nexample.com", "db\u0000", "db example.com", "localhost ")) {
+                assertTrue(
+                    base.copy(host = badHost).validate().isFailure,
+                    "$dialect badHost=$badHost",
+                )
+            }
+            for (ch in listOf(';', '/', '?', '#', '@', '=', '&', ',', '\\', '{', '}')) {
+                assertTrue(
+                    base.copy(host = "db${ch}example").validate().isFailure,
+                    "$dialect host=$ch",
+                )
+            }
+
+            for (badDb in listOf("app\n1", "app\u0000")) {
+                assertTrue(base.copy(database = badDb).validate().isFailure, "$dialect badDb")
+            }
+            for (ch in listOf(';', '/', '?', '#', '@', '=', '&', '\\', '{', '}')) {
+                assertTrue(
+                    base.copy(database = "app${ch}x").validate().isFailure,
+                    "$dialect db=$ch",
+                )
+            }
+        }
+
+        val oracleBase = sampleConnection().copy(dialect = Dialect.Oracle, port = 1521)
+        assertTrue(oracleBase.copy(host = "[::1]").validate().isSuccess)
+        assertTrue(oracleBase.copy(host = "db_1.example-prod").validate().isSuccess)
+        assertTrue(oracleBase.copy(database = "ORCL_PDB1.local-1").validate().isSuccess)
+        assertTrue(oracleBase.copy(database = "analytics db").validate().isFailure)
+        assertTrue(oracleBase.copy(database = "::1").validate().isFailure)
+
+        for (dialect in listOf(Dialect.Postgres, Dialect.MySql, Dialect.Mssql)) {
+            assertTrue(
+                sampleConnection()
+                    .copy(dialect = dialect, database = "analytics db")
+                    .validate()
+                    .isSuccess,
+                "$dialect space in database",
+            )
+        }
+        assertTrue(
+            sampleConnection()
+                .copy(dialect = Dialect.Db2, port = 50000, database = "app:extra=1")
+                .validate()
+                .isFailure,
+        )
+    }
 }
 
 private fun sampleConnection() =

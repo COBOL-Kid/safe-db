@@ -1,10 +1,16 @@
 package com.safedb.mcp
 
 import com.safedb.model.ConnectionDef
+import com.safedb.model.Settings
 import com.safedb.secrets.ENV_BACKEND
+import com.safedb.secrets.SecretsManager
+import com.safedb.store.ConfigStore
+import com.safedb.store.SettingsStore
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlinx.coroutines.runBlocking
 
@@ -158,5 +164,170 @@ class McpCliConnectionsTest {
         val sharedIo = BufferCliIo()
         assertEquals(0, deleteConnection("c1", sharedService, sharedIo, sharesDesktopStore = true))
         assertTrue(sharedIo.stdout.toString().contains("desktop app"))
+    }
+
+    @Test
+    fun blankNameFlagIsRejectedWithoutTestingOrSaving(): Unit = runBlocking {
+        withTempDir { directory ->
+            val passwordFile = writeOwnerOnlyPasswordFile(directory, "secret")
+            val nonTtyService = RecordingSafeDbService()
+            val nonTtyIo = BufferCliIo()
+            val nonTtyCommand =
+                parseMcpArgs(validNonInteractiveAddArgs(passwordFile) + arrayOf("--name", "   "))
+            assertEquals(2, executeMcpCommand(nonTtyCommand, nonTtyService, nonTtyIo, tty = false))
+            assertTrue(nonTtyIo.stderr.toString().contains("Invalid --name: cannot be blank"))
+            assertFalse(nonTtyIo.stderr.toString().contains("secret"))
+            assertTrue(nonTtyService.connections.isEmpty())
+            assertNull(nonTtyService.tested)
+
+            val ttyService = RecordingSafeDbService()
+            val ttyIo = BufferCliIo(passwords = ArrayDeque(listOf("secret")))
+            val ttyCommand =
+                parseMcpArgs(
+                    arrayOf(
+                        "connections",
+                        "add",
+                        "--name=   ",
+                        "--dialect",
+                        "postgres",
+                        "--host",
+                        "localhost",
+                        "--port",
+                        "5432",
+                        "--database",
+                        "app",
+                        "--username",
+                        "readonly",
+                        "--transport",
+                        "disabled",
+                    ),
+                )
+            assertEquals(2, executeMcpCommand(ttyCommand, ttyService, ttyIo, tty = true))
+            assertTrue(ttyIo.stderr.toString().contains("Invalid --name: cannot be blank"))
+            assertFalse(ttyIo.stderr.toString().contains("secret"))
+            assertTrue(ttyService.connections.isEmpty())
+            assertNull(ttyService.tested)
+        }
+    }
+
+    @Test
+    fun duplicateConnectionNameFailsBeforeNetworkTest(): Unit = runBlocking {
+        withTempDir { directory ->
+            val passwordFile = writeOwnerOnlyPasswordFile(directory, "secret")
+            val service =
+                object : RecordingSafeDbService() {
+                    override suspend fun testConnection(
+                        def: ConnectionDef,
+                        password: String?,
+                    ): String {
+                        tested = def to password
+                        throw AssertionError(
+                            "testConnection should not be called on duplicate name",
+                        )
+                    }
+                }
+            service.connections += sampleMcpConnection(id = "c1", name = "Primary DB")
+
+            val explicitIo = BufferCliIo()
+            val explicitCommand =
+                parseMcpArgs(
+                    arrayOf(
+                        "setup",
+                        "--name",
+                        "  primary db  ",
+                        "--dialect",
+                        "postgres",
+                        "--host",
+                        "127.0.0.1",
+                        "--port",
+                        "1",
+                        "--database",
+                        "app",
+                        "--username",
+                        "readonly",
+                        "--transport",
+                        "disabled",
+                        "--password-file",
+                        passwordFile.toString(),
+                    ),
+                )
+            assertEquals(1, executeMcpCommand(explicitCommand, service, explicitIo, tty = false))
+            assertTrue(
+                explicitIo.stderr
+                    .toString()
+                    .contains("A connection named 'primary db' already exists"),
+            )
+            assertNull(service.tested)
+            assertEquals(1, service.connections.size)
+
+            val defaultNameIo = BufferCliIo()
+            val defaultNameCommand =
+                parseMcpArgs(
+                    arrayOf(
+                        "connections",
+                        "add",
+                        "--dialect",
+                        "postgres",
+                        "--host",
+                        "127.0.0.1",
+                        "--port",
+                        "1",
+                        "--database",
+                        "Primary DB",
+                        "--username",
+                        "readonly",
+                        "--transport",
+                        "disabled",
+                        "--password-file",
+                        passwordFile.toString(),
+                    ),
+                )
+            assertEquals(
+                1,
+                executeMcpCommand(defaultNameCommand, service, defaultNameIo, tty = false),
+            )
+            assertTrue(
+                defaultNameIo.stderr
+                    .toString()
+                    .contains("A connection named 'Primary DB' already exists"),
+            )
+            assertNull(service.tested)
+            assertEquals(1, service.connections.size)
+        }
+    }
+
+    @Test
+    fun cliDeleteConnectionClearsDefaultConnectionAndSchemaHistory(): Unit = runBlocking {
+        withTempDir("safedb-mcp-cli-delete-settings") { directory ->
+            try {
+                SecretsManager.initStore("disabled")
+                val configStore = ConfigStore.new(directory)
+                configStore.save(sampleMcpConnection(id = "c1", name = "Prod"))
+                configStore.save(sampleMcpConnection(id = "c2", name = "Dev"))
+                val settingsStore = SettingsStore.new(directory)
+                settingsStore.save(
+                    Settings.default()
+                        .copy(
+                            defaultConnectionId = "c1",
+                            defaultSchema = "public",
+                            lastSelectedSchemas = mapOf("c1" to "public", "c2" to "reporting"),
+                        ),
+                )
+                val service = createMcpService(directory)
+                val io = BufferCliIo()
+
+                assertEquals(
+                    0,
+                    executeMcpCommand(McpCommand.ConnectionsDelete("c1"), service, io, tty = false),
+                )
+                assertEquals(listOf("c2"), service.listConnections().map { it.id })
+                val updated = settingsStore.load()
+                assertNull(updated.defaultConnectionId)
+                assertNull(updated.defaultSchema)
+                assertEquals(mapOf("c2" to "reporting"), updated.lastSelectedSchemas)
+            } finally {
+                SecretsManager.initStore("disabled")
+            }
+        }
     }
 }

@@ -11,7 +11,35 @@ import java.sql.SQLException
 
 object Db2Adapter {
     fun test(dataSource: HikariDataSource): String =
-        probeVersion(dataSource, "SELECT 1 FROM SYSIBM.SYSDUMMY1")
+        dataSource.connection.use { conn ->
+            conn.createStatement().use { stmt ->
+                stmt.executeQuery("SELECT 1 FROM SYSIBM.SYSDUMMY1").use { rs -> rs.next() }
+            }
+            val serviceLevel = runCatching {
+                conn.createStatement().use { stmt ->
+                    stmt.executeQuery("SELECT SERVICE_LEVEL FROM SYSIBMADM.ENV_INST_INFO").use { rs
+                        ->
+                        if (rs.next()) readString(rs, 1).trim().takeIf { it.isNotEmpty() } else null
+                    }
+                }
+            }
+                .getOrNull()
+            if (serviceLevel != null) return@use serviceLevel
+            val metaVersion = runCatching {
+                val meta = conn.metaData
+                val name = meta?.databaseProductName?.trim()?.takeIf { it.isNotEmpty() }
+                val version = meta?.databaseProductVersion?.trim()?.takeIf { it.isNotEmpty() }
+                when {
+                    name != null &&
+                        version != null &&
+                        version.startsWith(name, ignoreCase = true) -> version
+                    name != null && version != null -> "$name $version"
+                    else -> name ?: version
+                }
+            }
+                .getOrNull()
+            metaVersion ?: "Db2"
+        }
 
     fun introspect(dataSource: HikariDataSource): Schema {
         dataSource.connection.use { conn ->

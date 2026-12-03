@@ -1213,6 +1213,121 @@ class HtmlReportWriterTest {
         }
     }
 
+    @Test
+    fun worksheetReportFormatsNumberDisplayWhilePreservingNumericSortValues() {
+        val previousLocale = java.util.Locale.getDefault()
+        java.util.Locale.setDefault(java.util.Locale.US)
+        try {
+            val session = session()
+            val projection =
+                WorksheetTableProjection(
+                    resolvedColumns = emptyList(),
+                    columns =
+                        listOf(
+                            WorksheetDisplayColumn("c_auto", "Plain", "bigint", "t0__amount"),
+                            WorksheetDisplayColumn(
+                                "c_usd",
+                                "USD",
+                                "decimal",
+                                null,
+                                "calc_usd",
+                                numberFormat =
+                                    PivotNumberFormat(
+                                        kind = NumberFormatKind.Currency,
+                                        decimals = 2,
+                                        thousandsSeparator = true,
+                                        currencyCode = "USD",
+                                    ),
+                            ),
+                            WorksheetDisplayColumn(
+                                "c_pct",
+                                "Share",
+                                "decimal",
+                                null,
+                                "calc_pct",
+                                numberFormat =
+                                    PivotNumberFormat(
+                                        kind = NumberFormatKind.Percent,
+                                        decimals = 2,
+                                        thousandsSeparator = false,
+                                    ),
+                            ),
+                            WorksheetDisplayColumn(
+                                "c_nan",
+                                "NonFinite",
+                                "double precision",
+                                null,
+                                "calc_nan",
+                                numberFormat =
+                                    PivotNumberFormat(
+                                        kind = NumberFormatKind.Number,
+                                        decimals = 2,
+                                    ),
+                            ),
+                        ),
+                    rows =
+                        listOf(
+                            WorksheetProjectedRow(
+                                kind = WorksheetRowKind.Detail,
+                                depth = 0,
+                                pathKey = "r0",
+                                rowLabel = null,
+                                expanded = true,
+                                cells =
+                                    listOf(
+                                        WorksheetCell(ResultCell.integer(1234)),
+                                        WorksheetCell(ResultCell.float(1234.5)),
+                                        WorksheetCell(ResultCell.float(0.1234)),
+                                        WorksheetCell(ResultCell.float(Double.NaN)),
+                                    ),
+                                sourceRowIndex = 0,
+                            ),
+                            WorksheetProjectedRow(
+                                kind = WorksheetRowKind.Detail,
+                                depth = 0,
+                                pathKey = "r1",
+                                rowLabel = null,
+                                expanded = true,
+                                cells =
+                                    listOf(
+                                        WorksheetCell(ResultCell.Null),
+                                        WorksheetCell(ResultCell.Null),
+                                        WorksheetCell(error = "bad formula"),
+                                        WorksheetCell(ResultCell.float(1.5)),
+                                    ),
+                                sourceRowIndex = 1,
+                            ),
+                        ),
+                    hasRowLabels = false,
+                )
+
+            val report = buildWorksheetReport(session, projection, emptyList())
+            val table = assertNotNull(report.table)
+
+            assertEquals(listOf(true, true, true, false), table.columns.map { it.numeric })
+            assertEquals("1234", table.rows[0].cells[0].t)
+            assertEquals(1234.0, table.rows[0].cells[0].n)
+            assertEquals("$1,234.50", table.rows[0].cells[1].t)
+            assertEquals(1234.5, table.rows[0].cells[1].n)
+            assertEquals("12.34%", table.rows[0].cells[2].t)
+            assertEquals(0.1234, table.rows[0].cells[2].n)
+            assertEquals("NaN", table.rows[0].cells[3].t)
+            assertNull(table.rows[0].cells[3].n)
+
+            assertEquals("", table.rows[1].cells[0].t)
+            assertNull(table.rows[1].cells[0].n)
+            assertEquals("", table.rows[1].cells[1].t)
+            assertNull(table.rows[1].cells[1].n)
+            assertEquals("Error: bad formula", table.rows[1].cells[2].t)
+            assertNull(table.rows[1].cells[2].n)
+            assertTrue(table.rows[1].cells[2].err)
+            assertEquals("1.50", table.rows[1].cells[3].t)
+            assertEquals(1.5, table.rows[1].cells[3].n)
+        } finally {
+            java.util.Locale.setDefault(previousLocale)
+        }
+    }
+
     private fun pivotConfig() =
         ExploreConfig(
             rowDimensions = listOf(PivotDimension(column = "t0__status")),

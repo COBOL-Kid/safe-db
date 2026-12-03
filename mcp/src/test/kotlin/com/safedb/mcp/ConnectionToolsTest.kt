@@ -3,12 +3,15 @@ package com.safedb.mcp
 import com.safedb.model.Dialect
 import com.safedb.model.HistoryEntry
 import com.safedb.model.SavedQuery
+import com.safedb.model.Settings
 import com.safedb.store.ConfigStore
 import com.safedb.store.QueryStore
+import com.safedb.store.SettingsStore
 import java.nio.file.Files
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
@@ -367,6 +370,41 @@ class ConnectionToolsTest {
             val reasons = pending.getValue("reasons").jsonArray.map { it.jsonPrimitive.content }
             assertTrue(reasons.all { it.contains("desktop app") })
             assertTrue(reasons.any { it.contains("saved queries and query history") })
+        }
+    }
+
+    @Test
+    fun deleteConnectionClearsDefaultConnectionSchemaAndLastSelectedSchemas(): Unit = runBlocking {
+        withTempDir("safedb-mcp-delete-settings") { dataDir ->
+            val configStore = ConfigStore.new(dataDir)
+            configStore.save(sampleMcpConnection(id = "c1", name = "Prod"))
+            configStore.save(sampleMcpConnection(id = "c2", name = "Dev"))
+            val settingsStore = SettingsStore.new(dataDir)
+            settingsStore.save(
+                Settings.default()
+                    .copy(
+                        defaultConnectionId = "c1",
+                        defaultSchema = "public",
+                        lastSelectedSchemas = mapOf("c1" to "public", "c2" to "reporting"),
+                    ),
+            )
+            val service = createMcpService(dataDir)
+
+            withTempMcpClient(service) { client ->
+                val deleteNonDefault = client.deleteConnectionConfirmed("c2")
+                assertFalse(deleteNonDefault.isError == true)
+                val afterNonDefault = settingsStore.load()
+                assertEquals("c1", afterNonDefault.defaultConnectionId)
+                assertEquals("public", afterNonDefault.defaultSchema)
+                assertEquals(mapOf("c1" to "public"), afterNonDefault.lastSelectedSchemas)
+
+                val deleteDefault = client.deleteConnectionConfirmed("c1")
+                assertFalse(deleteDefault.isError == true)
+                val afterDefault = settingsStore.load()
+                assertNull(afterDefault.defaultConnectionId)
+                assertNull(afterDefault.defaultSchema)
+                assertEquals(emptyMap(), afterDefault.lastSelectedSchemas)
+            }
         }
     }
 }

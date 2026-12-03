@@ -3,6 +3,8 @@ package com.safedb.explore
 import com.safedb.model.QueryResult
 import com.safedb.model.ResultCell
 import com.safedb.model.ResultColumn
+import com.safedb.model.classifyColumn
+import com.safedb.model.isNumeric
 import java.math.BigDecimal
 import java.util.BitSet
 
@@ -13,6 +15,8 @@ fun applyExplore(sample: QueryResult, config: ExploreConfig): ExplorePreviewResu
 
 private class PivotEngine(private val sample: QueryResult, private val config: ExploreConfig) {
     private val sampleIndex = SampleIndex(sample)
+    private val numericColumns =
+        sample.columns.associate { it.name to classifyColumn(it.dataType).isNumeric() }
     private val warnings = linkedSetOf<String>()
     private val rowDimensions = config.rowDimensions.filterKnown(sampleIndex, warnings, "row")
     private val columnDimensions =
@@ -90,37 +94,30 @@ private class PivotEngine(private val sample: QueryResult, private val config: E
             }
         var rowRoot = buildTree(records, rowDimensions, activeRows) { it.rowBuckets }
         var columnRoot = buildTree(records, columnDimensions, activeRows) { it.columnBuckets }
-        var rawRowSlices = buildRowSlices(rowRoot)
-        if (config.filters.any { it is PivotFilter.Value }) {
-            val retained = BitSet(sample.rows.size)
-            rawRowSlices
-                .filter { it.kind !in setOf(PivotRowKind.Group, PivotRowKind.GrandTotal) }
-                .forEach { retained.or(it.node.rows) }
-            updateActiveRows(retained)
-            val retainedRecords = records.filter { activeRows[it.index] }
-            rowRoot = buildTree(retainedRecords, rowDimensions, activeRows) { it.rowBuckets }
-            columnRoot =
-                buildTree(retainedRecords, columnDimensions, activeRows) { it.columnBuckets }
-            rawRowSlices = buildRowSlices(rowRoot)
+        if (
+            config.filters.filterIsInstance<PivotFilter.Value>().any { filter ->
+                rowDimensions.any { it.column == filter.column }
+            }
+        ) {
+            val retained = retainedAxisRows(rowRoot, rowDimensions)
+            retainActiveRows(retained)
+            records = records.filter { activeRows[it.index] }
+            rowRoot = buildTree(records, rowDimensions, activeRows) { it.rowBuckets }
+            columnRoot = buildTree(records, columnDimensions, activeRows) { it.columnBuckets }
         }
-        var rawColumnSlices = buildColumnSlices(columnRoot)
         if (
             config.filters.filterIsInstance<PivotFilter.Value>().any { filter ->
                 columnDimensions.any { it.column == filter.column }
             }
         ) {
-            val retainedColumns = BitSet(sample.rows.size)
-            rawColumnSlices
-                .filterNot { it.isGrandTotal || it.isSubtotal }
-                .forEach { retainedColumns.or(it.node.rows) }
+            val retainedColumns = retainedAxisRows(columnRoot, columnDimensions)
             retainActiveRows(retainedColumns)
-            val retainedRecords = records.filter { activeRows[it.index] }
-            rowRoot = buildTree(retainedRecords, rowDimensions, activeRows) { it.rowBuckets }
-            columnRoot =
-                buildTree(retainedRecords, columnDimensions, activeRows) { it.columnBuckets }
-            rawRowSlices = buildRowSlices(rowRoot)
-            rawColumnSlices = buildColumnSlices(columnRoot)
+            records = records.filter { activeRows[it.index] }
+            rowRoot = buildTree(records, rowDimensions, activeRows) { it.rowBuckets }
+            columnRoot = buildTree(records, columnDimensions, activeRows) { it.columnBuckets }
         }
+        val rawRowSlices = buildRowSlices(rowRoot)
+        val rawColumnSlices = buildColumnSlices(columnRoot)
         val maxColumns = rawColumnSlices.take(MAX_VISIBLE_COLUMN_LEAVES)
         val cellsPerRow = (maxColumns.size.coerceAtLeast(1) * measures.size.coerceAtLeast(1))
         val maxRowCount = (MAX_VISIBLE_PIVOT_CELLS / cellsPerRow).coerceAtLeast(1)
@@ -233,6 +230,7 @@ private class PivotEngine(private val sample: QueryResult, private val config: E
             dimension.grouping,
             dimension.label,
             WeekKeyStyle.Unpadded,
+            numericText = numericColumns[dimension.column] == true,
         ) {
             warnings += it
         }
@@ -275,7 +273,7 @@ private class PivotEngine(private val sample: QueryResult, private val config: E
                 RowSlice(root, "", PivotRowKind.Leaf, hasChildren = false, expanded = true),
             )
         val out = mutableListOf<RowSlice>()
-        orderedChildren(root, rowDimensions.first()).forEach { flattenRowNode(it, out) }
+        sortAxisChildren(root, rowDimensions.first()).forEach { flattenRowNode(it, out) }
         if (config.showColumnTotals && root.rows.cardinality() > 0) {
             out +=
                 RowSlice(
@@ -329,7 +327,7 @@ private class PivotEngine(private val sample: QueryResult, private val config: E
         val childDimension = rowDimensions.getOrNull(node.depth)
         val children =
             if (childDimension == null) node.children.values.toList()
-            else orderedChildren(node, childDimension)
+            else sortAxisChildren(node, childDimension)
         children.forEach { flattenRowNode(it, out) }
         if (config.subtotalPosition == SubtotalPosition.Bottom && showSubtotal) {
             out +=
@@ -347,7 +345,7 @@ private class PivotEngine(private val sample: QueryResult, private val config: E
         if (columnDimensions.isEmpty())
             return listOf(ColumnSlice(root, emptyList(), isSubtotal = false, isGrandTotal = false))
         val out = mutableListOf<ColumnSlice>()
-        orderedChildren(root, columnDimensions.first()).forEach { flattenColumnNode(it, out) }
+        sortAxisChildren(root, columnDimensions.first()).forEach { flattenColumnNode(it, out) }
         if (config.showRowTotals)
             out += ColumnSlice(root, listOf("Total"), isSubtotal = false, isGrandTotal = true)
         return out
@@ -364,7 +362,7 @@ private class PivotEngine(private val sample: QueryResult, private val config: E
         val childDimension = columnDimensions.getOrNull(node.depth)
         val children =
             if (childDimension == null) node.children.values.toList()
-            else orderedChildren(node, childDimension)
+            else sortAxisChildren(node, childDimension)
         children.forEach { flattenColumnNode(it, out) }
         val dimension = columnDimensions.getOrNull(node.depth - 1)
         if (config.showSubtotals && dimension?.showSubtotals != false) {
@@ -378,7 +376,25 @@ private class PivotEngine(private val sample: QueryResult, private val config: E
         }
     }
 
-    private fun orderedChildren(node: AxisNode, dimension: PivotDimension): List<AxisNode> {
+    private fun retainedAxisRows(root: AxisNode, dimensions: List<PivotDimension>): BitSet {
+        val retained = BitSet(sample.rows.size)
+        if (dimensions.isEmpty()) {
+            retained.or(root.rows)
+            return retained
+        }
+        fun walk(node: AxisNode) {
+            val dimension = dimensions.getOrNull(node.depth)
+            if (dimension == null) {
+                retained.or(node.rows)
+                return
+            }
+            filterAxisChildren(node, dimension).forEach(::walk)
+        }
+        walk(root)
+        return retained
+    }
+
+    private fun filterAxisChildren(node: AxisNode, dimension: PivotDimension): List<AxisNode> {
         var children = node.children.values.toList()
         config.filters
             .filterIsInstance<PivotFilter.Value>()
@@ -405,13 +421,20 @@ private class PivotEngine(private val sample: QueryResult, private val config: E
                                 .map { it.first }
                     }
             }
+        return children
+    }
+
+    private fun sortAxisChildren(node: AxisNode, dimension: PivotDimension): List<AxisNode> {
+        val children = node.children.values.toList()
         val sort = config.sort
         var descending = sort?.dir == SortDir.Desc
         val comparator =
             when (val target = sort?.target) {
                 is ExploreSortTarget.Dimension ->
                     if (target.column == dimension.column) {
-                        compareBy { it.bucket?.sortKey.orEmpty() }
+                        Comparator<AxisNode> { left, right ->
+                            compareExploreBuckets(left.bucket, right.bucket, ignoreCase = false)
+                        }
                     } else {
                         dimensionComparator(dimension).also {
                             descending =
@@ -440,9 +463,15 @@ private class PivotEngine(private val sample: QueryResult, private val config: E
         when (dimension.sortMode) {
             DimensionSortMode.SourceOrder ->
                 if (dimension.grouping == PivotGrouping.Exact) null
-                else compareBy { it.bucket?.sortKey.orEmpty() }
+                else
+                    Comparator { left, right ->
+                        compareExploreBuckets(left.bucket, right.bucket, ignoreCase = false)
+                    }
             DimensionSortMode.LabelAscending,
-            DimensionSortMode.LabelDescending -> compareBy { it.bucket?.sortKey.orEmpty() }
+            DimensionSortMode.LabelDescending ->
+                Comparator { left, right ->
+                    compareExploreBuckets(left.bucket, right.bucket, ignoreCase = false)
+                }
             DimensionSortMode.ValueAscending,
             DimensionSortMode.ValueDescending ->
                 dimension.sortMeasureAlias?.let { alias ->
@@ -537,7 +566,7 @@ private class PivotEngine(private val sample: QueryResult, private val config: E
             if (dimension == null) {
                 parent.children.values.toList()
             } else {
-                orderedChildren(parent, dimension)
+                sortAxisChildren(parent, dimension)
             }
         val index = siblings.indexOf(node)
         if (index < 0) return null

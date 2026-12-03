@@ -32,6 +32,21 @@ internal fun parseConnectionsCommand(args: Array<String>): McpCommand {
     }
 }
 
+private val CONNECTION_ADD_KNOWN_FLAGS =
+    setOf(
+        "--name",
+        "--dialect",
+        "--host",
+        "--port",
+        "--database",
+        "--username",
+        "--password-file",
+        "--transport",
+        "--oracle-wallet",
+        "--password",
+        "-p",
+    )
+
 internal fun parseAddFlags(args: List<String>): ConnectionAddFlags {
     var name: String? = null
     var dialect: String? = null
@@ -45,12 +60,17 @@ internal fun parseAddFlags(args: List<String>): ConnectionAddFlags {
     var index = 0
     while (index < args.size) {
         val arg = args[index]
-        if (arg == "--password" || arg.startsWith("--password=") || arg == "-p") {
+        if (
+            arg == "--password" ||
+                arg.startsWith("--password=") ||
+                arg == "-p" ||
+                arg.startsWith("-p=")
+        ) {
             throw McpCliUsageException(
                 "Passwords cannot be passed on the command line; use --password-file or a prompt",
             )
         }
-        val (nameAndValue, consumed) = splitFlag(args, index)
+        val (nameAndValue, consumed) = splitFlag(args, index, CONNECTION_ADD_KNOWN_FLAGS)
         val (flag, value) = nameAndValue
         when (flag) {
             "--name" -> name = value
@@ -183,8 +203,15 @@ internal suspend fun addConnection(
     val database = requiredFlag(flags.database, "--database", "Database", tty, io)
     val username = requiredFlag(flags.username, "--username", "Username", tty, io)
     val name =
-        flags.name?.trim()?.takeIf { it.isNotEmpty() }
-            ?: if (tty) promptWithDefault("Name", database, true, io) else database
+        if (flags.name != null) {
+            flags.name.trim().ifEmpty {
+                throw McpCliUsageException("Invalid --name: cannot be blank")
+            }
+        } else if (tty) {
+            promptWithDefault("Name", database, true, io)
+        } else {
+            database
+        }
     val transport = resolveTransport(flags.transport, host, tty, io)
     val wallet =
         if (dialect == Dialect.Oracle && transport != TransportSecurityMode.Disabled) {
@@ -209,6 +236,12 @@ internal suspend fun addConnection(
                 ),
         )
     def.validate().getOrThrow()
+    val normalizedName = def.name.trim()
+    if (
+        service.listConnections().any { it.name.trim().equals(normalizedName, ignoreCase = true) }
+    ) {
+        throw IllegalArgumentException("A connection named '$normalizedName' already exists")
+    }
     service.testConnection(def, password)
     val created = service.createConnection(def, password)
     io.print("Added connection ${created.id}")

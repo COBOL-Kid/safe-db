@@ -1,16 +1,26 @@
 package com.safedb.ui
 
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.text.AnnotatedString
 import com.safedb.explore.ChartType
 import com.safedb.explore.ExploreColumnGroup
 import com.safedb.explore.ExploreConfig
+import com.safedb.explore.ExploreMode
 import com.safedb.explore.ExplorePivotLayout
+import com.safedb.explore.ExploreRecipe
 import com.safedb.explore.ExploreSortTarget
+import com.safedb.explore.ExploreWorkspaceState
 import com.safedb.explore.MeasureFn
 import com.safedb.explore.NumberFormatKind
 import com.safedb.explore.PivotDimension
 import com.safedb.explore.PivotFilter
+import com.safedb.explore.PivotGrouping
 import com.safedb.explore.PivotMeasure
 import com.safedb.explore.PivotNumberFormat
 import com.safedb.explore.PivotShowAs
@@ -23,16 +33,32 @@ import com.safedb.explore.VisualizationMeasure
 import com.safedb.explore.WorksheetFilterOp
 import com.safedb.explore.applyExplore
 import com.safedb.model.ColumnCategory
+import com.safedb.model.ConnectionDef
+import com.safedb.model.Dialect
+import com.safedb.model.FilterGroup
 import com.safedb.model.QueryResult
+import com.safedb.model.QuerySpec
 import com.safedb.model.ResultCell
 import com.safedb.model.ResultColumn
 import com.safedb.model.TableRef
+import com.safedb.service.FakeSafeDbServiceSupport
 import com.safedb.ui.theme.SafeDbTheme
+import com.safedb.ui.util.formatTime
+import com.safedb.viewmodel.ExploreViewModel
+import com.safedb.viewmodel.MemberOption
+import com.safedb.viewmodel.RecipesViewModel
+import com.safedb.viewmodel.createExploreSession
+import java.nio.file.Path
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 
 class ExploreUiModelTest {
     @Test
@@ -903,6 +929,537 @@ class ExploreUiModelTest {
             scene.settle()
             assertEquals("count", drilled?.third)
         }
+    }
+
+    @Test
+    fun exportBarPlacesLongStatusAboveRightAlignedSingleLineActionsAtMinWindowWidth() {
+        val sample =
+            QueryResult(
+                columns =
+                    listOf(
+                        ResultColumn("t0__status", "varchar"),
+                        ResultColumn("t0__amount", "decimal"),
+                    ),
+                rows = listOf(listOf(ResultCell.text("open"), ResultCell.float(10.0))),
+                rowCount = 1,
+                truncated = false,
+                warnings = emptyList(),
+            )
+        val spec =
+            QuerySpec(
+                tables = listOf(TableRef("public", "orders", "t0")),
+                columns = emptyList(),
+                joins = emptyList(),
+                filters = FilterGroup.empty(),
+                limit = 100,
+            )
+        val connection =
+            ConnectionDef(
+                id = "c1",
+                name = "Local",
+                dialect = Dialect.Postgres,
+                host = "localhost",
+                port = 5432,
+                database = "app",
+                username = "reader",
+            )
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        try {
+            val viewModel =
+                ExploreViewModel(
+                    createExploreSession(connection, spec, sample),
+                    initialWorkspace =
+                        ExploreWorkspaceState(
+                            pivot = ExploreConfig(),
+                            activeMode = ExploreMode.Visualization,
+                            visualization =
+                                VisualizationConfig(
+                                    chartType = ChartType.Bar,
+                                    x = VisualizationField("t0__status", "status"),
+                                    values = listOf(VisualizationMeasure.countRows()),
+                                ),
+                        ),
+                )
+            val longDir = "/nonexistent-safedb-dir-${"segment-".repeat(12)}out.html"
+            viewModel.saveVisualizationHtml(Path.of(longDir))
+            val errorMessage = assertNotNull(viewModel.exportError)
+
+            withComposeScene(
+                width = 920,
+                height = 560,
+                content = {
+                    SafeDbTheme(isDark = false) {
+                        ExploreWindowContent(
+                            viewModel = viewModel,
+                            currentSpec = spec,
+                            onClose = {},
+                            recipesViewModel = RecipesViewModel(FakeSafeDbServiceSupport(), scope),
+                        )
+                    }
+                },
+            ) { scene ->
+                val errorNode = scene.requireContaining("nonexistent-safedb-dir")
+                val dismiss = scene.requireExact("Dismiss")
+                val exportHtml = scene.requireExact("Export HTML")
+                val exportData = scene.requireExact("Export chart data")
+                val exportPng = scene.requireExact("Export PNG")
+
+                listOf(errorNode, dismiss, exportHtml, exportData, exportPng).forEach { node ->
+                    assertTrue(node.isInsideWindow(920, 560), "${node.label()} outside 920x560")
+                }
+                listOf(exportHtml, exportData, exportPng).forEach { action ->
+                    assertTrue(action.boundsInRoot.height <= 40f, "${action.label()} wrapped")
+                    assertFalse(rectsOverlap(action.boundsInRoot, errorNode.boundsInRoot))
+                    assertFalse(rectsOverlap(action.boundsInRoot, dismiss.boundsInRoot))
+                }
+                assertTrue(errorMessage.isNotBlank())
+                scene.click(dismiss.boundsInRoot.center)
+                scene.settle()
+                assertNull(viewModel.exportError)
+            }
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun filterStripKeysSlicersByIdAndRecomputesOptionsWhenProviderChanges() {
+        val f1 = PivotFilter.Members("f1", "status", "Status", includedKeys = setOf("open"))
+        val f2 = PivotFilter.Members("f2", "region", "Region")
+        var filters by mutableStateOf(listOf(f1, f2))
+        var optionsProvider by
+            mutableStateOf<(String) -> List<MemberOption>>(
+                { col ->
+                    if (col == "status") listOf(MemberOption("open", "open", 2))
+                    else listOf(MemberOption("east", "east", 3))
+                },
+            )
+
+        withComposeScene(
+            width = 720,
+            height = 480,
+            content = {
+                SafeDbTheme(isDark = false) {
+                    ExploreFilterStrip(
+                        filters = filters,
+                        optionsFor = optionsProvider,
+                        onSelectionChange = { _, _ -> },
+                    )
+                }
+            },
+        ) { scene ->
+            scene.click(scene.requireContaining("Status").boundsInRoot.center)
+            scene.settle()
+            assertNotNull(scene.findContaining("Select all"))
+
+            // Remove first filter while its dropdown was open; second slicer must not inherit open
+            // dropdown state.
+            filters = listOf(f2)
+            scene.settle()
+            assertNull(scene.findContaining("sample values selected"))
+
+            // Swap provider lambda for the same column; remembered options must refresh.
+            optionsProvider = {
+                listOf(
+                    MemberOption("east", "east", 3),
+                    MemberOption("west", "west", 4),
+                    MemberOption("north", "north", 1),
+                )
+            }
+            scene.settle()
+            assertNotNull(scene.findContaining("All (3)"))
+        }
+    }
+
+    @Test
+    fun filterStripShowsMutedLabelWhenAllSelectedAndSelectAllWhenFiltered() {
+        var selectionUpdates = mutableListOf<Pair<String, Set<String>>>()
+        var filter by
+            mutableStateOf(PivotFilter.Members("f1", "status", "Status", includedKeys = emptySet()))
+        val options =
+            listOf(
+                MemberOption("open", "open", 2),
+                MemberOption("closed", "closed", 1),
+            )
+
+        withComposeScene(
+            width = 720,
+            height = 480,
+            content = {
+                SafeDbTheme(isDark = false) {
+                    ExploreFilterStrip(
+                        filters = listOf(filter),
+                        optionsFor = { options },
+                        onSelectionChange = { id, keys -> selectionUpdates += id to keys },
+                    )
+                }
+            },
+        ) { scene ->
+            scene.click(scene.requireContaining("Status").boundsInRoot.center)
+            scene.settle()
+
+            val mutedLabel = scene.requireExact("All 2 sample values selected")
+            assertNull(scene.findContaining("Select all"))
+            assertNull(scene.findContaining("Clear selection"))
+            scene.click(mutedLabel.boundsInRoot.center)
+            scene.settle()
+            assertTrue(selectionUpdates.isEmpty())
+
+            filter = filter.copy(includedKeys = setOf("open"))
+            scene.settle()
+            val selectAll = scene.requireContaining("Select all")
+            scene.click(selectAll.boundsInRoot.center)
+            scene.settle()
+            assertEquals(listOf("f1" to emptySet()), selectionUpdates)
+        }
+    }
+
+    @Test
+    fun settingsAndSaveRecipeDialogsScrollCleanlyAtMinWindowSize() {
+        val measures =
+            listOf(
+                PivotMeasure("sum_amt", MeasureFn.Sum, "amount", "Sum amount"),
+                PivotMeasure(
+                    "avg_amt",
+                    MeasureFn.Avg,
+                    "amount",
+                    "Avg amount",
+                    numberFormat = PivotNumberFormat(kind = NumberFormatKind.Currency),
+                ),
+            )
+        val dimensions = listOf(PivotDimension("region", "Region", id = "d1"))
+
+        withComposeScene(
+            width = 920,
+            height = 560,
+            content = {
+                SafeDbTheme(isDark = false) {
+                    DimensionSettingsDialog(
+                        dimension =
+                            PivotDimension(
+                                column = "amount",
+                                label = "Amount",
+                                grouping = PivotGrouping.NumberBin("10", "0"),
+                                sortMode = com.safedb.explore.DimensionSortMode.ValueAscending,
+                                sortMeasureAlias = "sum_amt",
+                                id = "d_amt",
+                            ),
+                        field = buildField("amount", "decimal"),
+                        measures = measures,
+                        onSave = {},
+                        onDismiss = {},
+                    )
+                }
+            },
+        ) { scene ->
+            assertTrue(scene.requireExact("Apply").isInsideWindow(920, 560))
+            assertTrue(scene.requireExact("Cancel").isInsideWindow(920, 560))
+        }
+
+        withComposeScene(
+            width = 920,
+            height = 560,
+            content = {
+                SafeDbTheme(isDark = false) {
+                    MeasureSettingsDialog(
+                        measure =
+                            PivotMeasure(
+                                alias = "avg_amt",
+                                fn = MeasureFn.Avg,
+                                sourceColumn = "amount",
+                                label = "Avg amount",
+                                showAs = PivotShowAs(ShowAsMode.PercentParent, "d1"),
+                                numberFormat = PivotNumberFormat(kind = NumberFormatKind.Currency),
+                            ),
+                        dimensions = dimensions,
+                        availableFunctions = listOf(MeasureFn.Sum, MeasureFn.Avg, MeasureFn.Max),
+                        measures = measures,
+                        sourceFieldLabel = "amount",
+                        onSave = {},
+                        onDismiss = {},
+                    )
+                }
+            },
+        ) { scene ->
+            assertTrue(scene.requireExact("Apply").isInsideWindow(920, 560))
+            assertTrue(scene.requireExact("Cancel").isInsideWindow(920, 560))
+        }
+
+        val sample =
+            QueryResult(
+                columns = listOf(ResultColumn("status", "varchar")),
+                rows = listOf(listOf(ResultCell.text("open"))),
+                rowCount = 1,
+                truncated = false,
+                warnings = emptyList(),
+            )
+        val spec =
+            QuerySpec(
+                tables = listOf(TableRef("public", "orders", "t0")),
+                columns = emptyList(),
+                joins = emptyList(),
+                filters = FilterGroup.empty(),
+                limit = 100,
+            )
+        val conn =
+            ConnectionDef(
+                id = "c1",
+                name = "Local",
+                dialect = Dialect.Postgres,
+                host = "localhost",
+                port = 5432,
+                database = "app",
+                username = "reader",
+            )
+        val vm = ExploreViewModel(createExploreSession(conn, spec, sample))
+        withComposeScene(
+            width = 920,
+            height = 560,
+            content = {
+                SafeDbTheme(isDark = false) {
+                    SaveRecipeDialog(
+                        explore = vm,
+                        existing = null,
+                        onSave = {},
+                        onDismiss = {},
+                    )
+                }
+            },
+        ) { scene ->
+            assertTrue(scene.requireExact("Save").isInsideWindow(920, 560))
+            assertTrue(scene.requireExact("Cancel").isInsideWindow(920, 560))
+        }
+    }
+
+    @Test
+    fun exploreDrillDialogExpandsPastMaterialAlertDialogWidthCapAndFitsMinWindow() {
+        val wideResult =
+            QueryResult(
+                columns = (0 until 6).map { idx -> ResultColumn("column_name_$idx", "varchar") },
+                rows = listOf((0 until 6).map { idx -> ResultCell.text("value_$idx") }),
+                rowCount = 1,
+                truncated = false,
+                warnings = emptyList(),
+            )
+
+        withComposeScene(
+            width = 1000,
+            height = 700,
+            content = {
+                SafeDbTheme(isDark = false) {
+                    ExploreDrillDialog(result = wideResult, onExport = {}, onDismiss = {})
+                }
+            },
+        ) { scene ->
+            val titleLeft = scene.requireExact("Source rows").boundsInRoot.left
+            val exportRight = scene.requireExact("Export rows").boundsInRoot.right
+            assertTrue(
+                exportRight - titleLeft > 560f,
+                "Expected dialog content width > 560px, got ${exportRight - titleLeft}",
+            )
+        }
+
+        withComposeScene(
+            width = 920,
+            height = 560,
+            content = {
+                SafeDbTheme(isDark = false) {
+                    ExploreDrillDialog(result = wideResult, onExport = {}, onDismiss = {})
+                }
+            },
+        ) { scene ->
+            assertTrue(scene.requireExact("Export rows").isInsideWindow(920, 560))
+            assertTrue(scene.requireExact("Close").isInsideWindow(920, 560))
+            scene.assertNoHorizontalOverflow(920)
+        }
+    }
+
+    @Test
+    fun validatePivotMeasureFormulaDetectsSyntaxErrorsSelfRefAndCycles() {
+        val rev = PivotMeasure("rev", MeasureFn.Sum, "amount", "Revenue")
+        val orders = PivotMeasure("orders", MeasureFn.Count, null, "Orders")
+        val calcA = PivotMeasure("calc_a", MeasureFn.Sum, label = "A", formula = "[rev] / [orders]")
+        val calcB = PivotMeasure("calc_b", MeasureFn.Sum, label = "B", formula = "[calc_a] * 2")
+        val cycX = PivotMeasure("cyc_x", MeasureFn.Sum, label = "X", formula = "[cyc_y] + 1")
+        val cycY = PivotMeasure("cyc_y", MeasureFn.Sum, label = "Y", formula = "[cyc_x] + 1")
+        val measures = listOf(rev, orders, calcA, calcB, cycX, cycY)
+
+        assertNull(validatePivotMeasureFormula("calc_a", "[rev] / [orders]", measures))
+        assertEquals(
+            "Formula cannot be blank",
+            validatePivotMeasureFormula("calc_a", "   ", measures),
+        )
+        assertNotNull(validatePivotMeasureFormula("calc_a", "[rev] +", measures))
+        assertEquals(
+            "Division by zero",
+            validatePivotMeasureFormula("calc_a", "1 / 0", measures),
+        )
+        assertEquals(
+            "Unknown measure 'missing'",
+            validatePivotMeasureFormula("calc_a", "[missing] + 1", measures),
+        )
+        assertEquals(
+            "Formula cannot reference [calc_a]",
+            validatePivotMeasureFormula("calc_a", "[calc_a] + 1", measures),
+        )
+        assertEquals(
+            "Formula creates a circular reference via [calc_b]",
+            validatePivotMeasureFormula("calc_a", "[calc_b] + 1", measures),
+        )
+        // Pre-existing unrelated cycle cyc_x <-> cyc_y must terminate and allow referencing cyc_x
+        // from calc_a.
+        assertNull(validatePivotMeasureFormula("calc_a", "[cyc_x] + 1", measures))
+    }
+
+    @Test
+    fun nextMeasureLabelOnFunctionChangeTracksAutoLabelAndPreservesCustomNames() {
+        assertEquals(
+            "Avg amount",
+            nextMeasureLabelOnFunctionChange("Sum amount", MeasureFn.Sum, MeasureFn.Avg, "amount"),
+        )
+        assertEquals(
+            "Max amount",
+            nextMeasureLabelOnFunctionChange(
+                "  Avg amount ",
+                MeasureFn.Avg,
+                MeasureFn.Max,
+                "amount",
+            ),
+        )
+        assertEquals(
+            "Gross revenue",
+            nextMeasureLabelOnFunctionChange(
+                "Gross revenue",
+                MeasureFn.Sum,
+                MeasureFn.Avg,
+                "amount",
+            ),
+        )
+        assertEquals(
+            "Count",
+            nextMeasureLabelOnFunctionChange("Count", MeasureFn.Count, MeasureFn.Count, null),
+        )
+    }
+
+    @Test
+    fun measureSettingsDialogShowsPeerHintDisablesApplyOnCycleAndUpdatesAutoLabel() {
+        val rev = PivotMeasure("rev", MeasureFn.Sum, "amount", "Sum amount")
+        val calcA = PivotMeasure("calc_a", MeasureFn.Sum, label = "A", formula = "[rev] * 2")
+        val calcB = PivotMeasure("calc_b", MeasureFn.Sum, label = "B", formula = "[calc_a] + 1")
+
+        withComposeScene(
+            width = 720,
+            height = 680,
+            content = {
+                SafeDbTheme(isDark = false) {
+                    MeasureSettingsDialog(
+                        measure = calcA,
+                        dimensions = emptyList(),
+                        availableFunctions = listOf(MeasureFn.Sum),
+                        measures = listOf(rev, calcA, calcB),
+                        onSave = {},
+                        onDismiss = {},
+                    )
+                }
+            },
+        ) { scene ->
+            assertNotNull(scene.findContaining("[rev]"))
+            assertNull(scene.findContaining("such as [calc_a]"))
+
+            val formulaField = scene.requireContaining("Formula")
+            formulaField.config[SemanticsActions.SetText]
+                .action!!
+                .invoke(
+                    AnnotatedString("[calc_a] + 1"),
+                )
+            scene.settle()
+            assertNotNull(scene.findContaining("Formula cannot reference [calc_a]"))
+            assertTrue(SemanticsProperties.Disabled in scene.requireExact("Apply").config)
+
+            formulaField.config[SemanticsActions.SetText]
+                .action!!
+                .invoke(
+                    AnnotatedString("[calc_b] + 1"),
+                )
+            scene.settle()
+            assertNotNull(scene.findContaining("Formula creates a circular reference via [calc_b]"))
+            assertTrue(SemanticsProperties.Disabled in scene.requireExact("Apply").config)
+
+            formulaField.config[SemanticsActions.SetText]
+                .action!!
+                .invoke(
+                    AnnotatedString("[rev] * 3"),
+                )
+            scene.settle()
+            assertFalse(SemanticsProperties.Disabled in scene.requireExact("Apply").config)
+        }
+
+        var savedMeasure: PivotMeasure? = null
+        withComposeScene(
+            width = 720,
+            height = 680,
+            content = {
+                SafeDbTheme(isDark = false) {
+                    MeasureSettingsDialog(
+                        measure = rev,
+                        dimensions = emptyList(),
+                        availableFunctions = listOf(MeasureFn.Sum, MeasureFn.Avg, MeasureFn.Max),
+                        measures = listOf(rev),
+                        sourceFieldLabel = "amount",
+                        onSave = { savedMeasure = it },
+                        onDismiss = {},
+                    )
+                }
+            },
+        ) { scene ->
+            scene.click(scene.requireExact("Average").boundsInRoot.center)
+            scene.settle()
+            assertNotNull(scene.findContaining("Avg amount"))
+
+            scene
+                .requireContaining("Display name")
+                .config[SemanticsActions.SetText]
+                .action!!
+                .invoke(
+                    AnnotatedString("Custom Revenue"),
+                )
+            scene.settle()
+            scene.click(scene.requireExact("Maximum").boundsInRoot.center)
+            scene.settle()
+            scene.click(scene.requireExact("Apply").boundsInRoot.center)
+            scene.settle()
+            assertEquals("Custom Revenue", savedMeasure?.label)
+            assertEquals(MeasureFn.Max, savedMeasure?.fn)
+        }
+    }
+
+    @Test
+    fun recipeCardDescriptionFormatsNonZeroUpdatedAtAndPreservesCustomDescription() {
+        val nowMs = 1_719_400_300_000L
+        val baseRecipe =
+            ExploreRecipe(
+                id = "r1",
+                name = "Recipe",
+                description = "",
+                createdAt = "1719400000",
+                updatedAt = "1719400000",
+                defaultMode = ExploreMode.Pivot,
+            )
+
+        assertEquals(
+            "Custom note",
+            recipeCardDescription(baseRecipe.copy(description = "Custom note"), nowMs),
+        )
+        assertEquals(
+            "Updated ${formatTime("1719400000", nowMs)}",
+            recipeCardDescription(baseRecipe, nowMs),
+        )
+        assertEquals("", recipeCardDescription(baseRecipe.copy(updatedAt = "0"), nowMs))
+        assertEquals("", recipeCardDescription(baseRecipe.copy(updatedAt = ""), nowMs))
+        assertEquals(
+            "",
+            recipeCardDescription(baseRecipe.copy(updatedAt = "not-a-timestamp"), nowMs),
+        )
     }
 
     private fun chartSwitchFields(): List<ExploreFieldOption> =

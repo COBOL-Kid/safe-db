@@ -41,15 +41,18 @@ internal class CanvasViewportState(
         contentBounds: Rect,
         viewport: Size,
         padding: Float = CANVAS_DEFAULT_PADDING,
+        topPadding: Float = padding,
+        bottomPadding: Float = padding,
     ) {
         if (contentBounds.width <= 0f || contentBounds.height <= 0f) return
         if (viewport.width <= 0f || viewport.height <= 0f) return
         val usableWidth = (viewport.width - padding * 2f).coerceAtLeast(1f)
-        val usableHeight = (viewport.height - padding * 2f).coerceAtLeast(1f)
+        val usableHeight = (viewport.height - topPadding - bottomPadding).coerceAtLeast(1f)
         zoom =
             minOf(usableWidth / contentBounds.width, usableHeight / contentBounds.height)
                 .coerceIn(minZoom, maxZoom)
-        pan = Offset(viewport.width / 2f, viewport.height / 2f) - contentBounds.center * zoom
+        val centerY = topPadding + usableHeight / 2f
+        pan = Offset(viewport.width / 2f, centerY) - contentBounds.center * zoom
     }
 
     fun reset() {

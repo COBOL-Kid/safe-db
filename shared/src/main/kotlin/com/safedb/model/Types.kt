@@ -220,6 +220,25 @@ fun validateDriverProperties(dialect: Dialect, properties: List<DriverProperty>)
     return Result.success(Unit)
 }
 
+private val INVALID_HOST_CHARS = setOf(';', '/', '?', '#', '@', '=', '&', ',', '\\', '{', '}')
+private val INVALID_DATABASE_CHARS = setOf(';', '/', '?', '#', '@', '=', '&', '\\', '{', '}')
+
+private fun isOracleServiceChar(ch: Char): Boolean =
+    ch in 'A'..'Z' || ch in 'a'..'z' || ch in '0'..'9' || ch == '.' || ch == '-' || ch == '_'
+
+private fun isOracleIpv6Literal(host: String): Boolean {
+    val candidate =
+        if (host.startsWith('[') && host.endsWith(']')) {
+            host.substring(1, host.length - 1)
+        } else {
+            host
+        }
+    return ':' in candidate &&
+        candidate.all {
+            it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F' || it == ':' || it == '.'
+        }
+}
+
 @Serializable
 data class ConnectionDef(
     val version: Int = CURRENT_CONNECTION_VERSION,
@@ -284,24 +303,52 @@ data class ConnectionDef(
             return Result.failure(IllegalArgumentException("Connection id is required"))
         if (host.trim().isEmpty())
             return Result.failure(IllegalArgumentException("Host is required"))
+        if (host.any(Char::isISOControl))
+            return Result.failure(
+                IllegalArgumentException("Host cannot contain control characters"),
+            )
+        if (host.any(Char::isWhitespace))
+            return Result.failure(IllegalArgumentException("Host cannot contain whitespace"))
+        if (host.any { it in INVALID_HOST_CHARS }) {
+            return Result.failure(
+                IllegalArgumentException(
+                    "Host cannot contain ';', '/', '?', '#', '@', '=', '&', ',', '\\', '{', or '}'",
+                ),
+            )
+        }
+        if (
+            dialect == Dialect.Oracle &&
+                !isOracleIpv6Literal(host) &&
+                host.any { !isOracleServiceChar(it) }
+        ) {
+            return Result.failure(IllegalArgumentException("Host contains invalid characters"))
+        }
+
         if (database.trim().isEmpty())
             return Result.failure(IllegalArgumentException("Database is required"))
+        if (database.any(Char::isISOControl))
+            return Result.failure(
+                IllegalArgumentException("Database cannot contain control characters"),
+            )
+        if (database.any { it in INVALID_DATABASE_CHARS }) {
+            return Result.failure(
+                IllegalArgumentException(
+                    "Database cannot contain ';', '/', '?', '#', '@', '=', '&', '\\', '{', or '}'",
+                ),
+            )
+        }
         // ':' stays legal in the host so IPv6 literals such as "::1" still validate;
-        // db2JdbcAuthority brackets those hosts. It is illegal in the database, where
-        // it would start extra JDBC URL properties.
-        if (dialect == Dialect.Db2) {
-            if (host.any { it in ";/?#@" }) {
-                return Result.failure(
-                    IllegalArgumentException("Host cannot contain ';', '/', '?', '#', or '@'"),
-                )
-            }
-            if (database.any { it in ":;/?#@" }) {
-                return Result.failure(
-                    IllegalArgumentException(
-                        "Database cannot contain ':', ';', '/', '?', '#', or '@'",
-                    ),
-                )
-            }
+        // jdbcAuthority brackets those hosts. On Db2 ':' in database starts extra JDBC URL
+        // properties.
+        if (dialect == Dialect.Db2 && ':' in database) {
+            return Result.failure(
+                IllegalArgumentException(
+                    "Database cannot contain ':', ';', '/', '?', '#', '@', '=', '&', '\\', '{', or '}'",
+                ),
+            )
+        }
+        if (dialect == Dialect.Oracle && database.any { !isOracleServiceChar(it) }) {
+            return Result.failure(IllegalArgumentException("Database contains invalid characters"))
         }
         if (username.trim().isEmpty())
             return Result.failure(IllegalArgumentException("Username is required"))

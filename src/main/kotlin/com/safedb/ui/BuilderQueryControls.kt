@@ -44,6 +44,7 @@ import androidx.compose.material3.TooltipBox
 import androidx.compose.material3.TooltipDefaults
 import androidx.compose.material3.rememberTooltipState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -108,11 +109,18 @@ internal val BUILDER_LIMIT_CHOICES = listOf(DEFAULT_LIMIT, LARGE_LIMIT_WARNING_T
 
 internal fun builderLimitChoiceLabel(choice: Int): String = "%,d".format(choice)
 
+internal const val BUILDER_LIMIT_MIN_ERROR = "Row limit must be at least 1"
+
 // Null keeps the committed limit. Blank and zero are not a new cap.
 internal fun commitBuilderLimitDraft(text: String): Int? {
     val digits = text.filter { it.isDigit() }
     if (digits.isEmpty() || digits.all { it == '0' }) return null
     return parseLimit(digits)
+}
+
+internal fun isInvalidBuilderLimitDraft(draft: String, uncapped: Boolean): Boolean {
+    if (uncapped && draft == BUILDER_ALL_LIMIT_LABEL) return false
+    return commitBuilderLimitDraft(draft) == null
 }
 
 internal val QueryControlsMaxHeight = 208.dp
@@ -837,12 +845,23 @@ private fun QueryOrderMoveAction(
 internal fun LimitValueField(
     limit: Int,
     uncapped: Boolean,
+    resetVersion: Int = 0,
     onCommit: (Int) -> Unit,
+    onInvalidChange: (Boolean) -> Unit = {},
 ) {
     var draft by remember { mutableStateOf(limitFieldText(limit, uncapped)) }
+    var lastSyncKey by remember { mutableStateOf(Triple(limit, uncapped, resetVersion)) }
+    val currentSyncKey = Triple(limit, uncapped, resetVersion)
+    if (currentSyncKey != lastSyncKey) {
+        lastSyncKey = currentSyncKey
+        draft = limitFieldText(limit, uncapped)
+    }
     var focused by remember { mutableStateOf(false) }
     val focusManager = LocalFocusManager.current
-    val invalidDraft = focused && draft.isNotEmpty() && commitBuilderLimitDraft(draft) == null
+    val currentOnInvalidChange by rememberUpdatedState(onInvalidChange)
+    val invalidDraft = isInvalidBuilderLimitDraft(draft, uncapped)
+    LaunchedEffect(invalidDraft) { currentOnInvalidChange(invalidDraft) }
+    DisposableEffect(Unit) { onDispose { currentOnInvalidChange(false) } }
     val borderColor =
         when {
             invalidDraft -> MaterialTheme.colorScheme.error
@@ -852,8 +871,12 @@ internal fun LimitValueField(
     val textStyle =
         MaterialTheme.typography.labelSmall.copy(color = MaterialTheme.colorScheme.onSurface)
     BasicTextField(
-        value = if (focused) draft else limitFieldText(limit, uncapped),
-        onValueChange = { raw -> draft = raw.filter { it.isDigit() } },
+        value = draft,
+        onValueChange = { raw ->
+            val filtered = raw.filter { it.isDigit() }
+            draft = filtered
+            currentOnInvalidChange(isInvalidBuilderLimitDraft(filtered, uncapped))
+        },
         singleLine = true,
         textStyle = textStyle,
         cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
@@ -866,18 +889,23 @@ internal fun LimitValueField(
                     if (event.key != Key.Enter && event.key != Key.NumPadEnter) {
                         return@onPreviewKeyEvent false
                     }
+                    if (uncapped && draft == BUILDER_ALL_LIMIT_LABEL) {
+                        focusManager.clearFocus(force = true)
+                        return@onPreviewKeyEvent true
+                    }
                     commitBuilderLimitDraft(draft)?.let { committed ->
                         onCommit(committed)
+                        draft = limitFieldText(committed, false)
                         focusManager.clearFocus(force = true)
                     }
                     true
                 }
                 .onFocusChanged { state ->
-                    if (!focused && state.isFocused) {
-                        draft = limitFieldText(limit, uncapped)
-                    }
                     if (focused && !state.isFocused) {
-                        commitBuilderLimitDraft(draft)?.let(onCommit)
+                        commitBuilderLimitDraft(draft)?.let { committed ->
+                            onCommit(committed)
+                            draft = limitFieldText(committed, false)
+                        }
                     }
                     focused = state.isFocused
                 }

@@ -27,6 +27,7 @@ import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
 
 const val EXPLAIN_OUTER_TIMEOUT_MARGIN_MS = 1_000
+const val CONNECT_OUTER_TIMEOUT_MARGIN_MS = 3_000L
 
 class MssqlState(var dataSource: HikariDataSource?, val def: ConnectionDef, val password: String)
 
@@ -237,28 +238,22 @@ sealed class Adapter {
             connectTimeoutMs: Long = CONNECT_TIMEOUT_MS,
         ): Adapter {
             def.validate().getOrElse { throw IllegalArgumentException(it.message) }
+            val config = createDataSourceConfig(def, password, connectTimeoutMs = connectTimeoutMs)
+            val outerTimeoutMs =
+                (connectTimeoutMs + CONNECT_OUTER_TIMEOUT_MARGIN_MS).coerceAtLeast(connectTimeoutMs)
             return try {
                 // Driver connect/login timeouts enforce the handshake deadline inside JDBC.
                 // runInterruptible is a second hard stop: withTimeout alone cannot unblock
                 // a thread stuck in native poll (pgjdbc doAuthentication).
-                withTimeout(connectTimeoutMs.milliseconds) {
+                withTimeout(outerTimeoutMs.milliseconds) {
                     runInterruptible(Dispatchers.IO) {
+                        val dataSource = HikariDataSource(config)
                         when (def.dialect) {
-                            Dialect.Postgres ->
-                                Postgres(createDataSource(def, password, connectTimeoutMs))
-                            Dialect.MySql ->
-                                MySql(createDataSource(def, password, connectTimeoutMs))
-                            Dialect.Mssql ->
-                                Mssql(
-                                    MssqlState(
-                                        createDataSource(def, password, connectTimeoutMs),
-                                        def,
-                                        password,
-                                    ),
-                                )
-                            Dialect.Oracle ->
-                                Oracle(createDataSource(def, password, connectTimeoutMs))
-                            Dialect.Db2 -> Db2(createDataSource(def, password, connectTimeoutMs))
+                            Dialect.Postgres -> Postgres(dataSource)
+                            Dialect.MySql -> MySql(dataSource)
+                            Dialect.Mssql -> Mssql(MssqlState(dataSource, def, password))
+                            Dialect.Oracle -> Oracle(dataSource)
+                            Dialect.Db2 -> Db2(dataSource)
                         }
                     }
                 }

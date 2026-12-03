@@ -5,6 +5,10 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.ImageComposeScene
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.TextRange
 import com.safedb.model.ColumnInfo
 import com.safedb.model.FilterGroup
 import com.safedb.model.FilterLiteral
@@ -201,6 +205,78 @@ class FilterRowLayoutTest {
                     ),
             )
         assertEquals(3, countFilterNodes(nested))
+    }
+
+    @OptIn(ExperimentalComposeUiApi::class)
+    @Test
+    fun rapidCommaSeparatedInListInputSplitsWithoutSwallowingCommaOrReversingDigits() {
+        val initialFilter =
+            FilterSpec(
+                id = "f-rapid-in",
+                tableAlias = "t0",
+                column = "customer_id",
+                op = FilterOp.In,
+                value = FilterValue.ListValue(listOf(FilterLiteral(LiteralKind.Int, ""))),
+            )
+        val viewModel = filterRowViewModel(ordersTable, initialFilter)
+
+        withComposeScene(
+            width = 720,
+            height = 220,
+            content = {
+                val leaf = (viewModel.filters.children.single() as FilterNode.Leaf).spec
+                SafeDbTheme(isDark = false) {
+                    Box(Modifier.fillMaxWidth()) {
+                        FilterRow(
+                            queryViewModel = viewModel,
+                            filter = leaf,
+                            path = listOf(0),
+                        )
+                    }
+                }
+            },
+        ) { scene ->
+            fun inputField(index: Int) =
+                scene.requireContaining("Filter value $index for customer_id").let { container ->
+                    scene.allSemanticsNodes().first { node ->
+                        SemanticsActions.SetText in node.config &&
+                            node.boundsInRoot.left >= container.boundsInRoot.left - 1f &&
+                            node.boundsInRoot.right <= container.boundsInRoot.right + 1f &&
+                            node.boundsInRoot.top >= container.boundsInRoot.top - 1f &&
+                            node.boundsInRoot.bottom <= container.boundsInRoot.bottom + 1f
+                    }
+                }
+
+            inputField(1).config[SemanticsActions.RequestFocus].action!!.invoke()
+            scene.settle()
+
+            // Type "1," then immediately "2" before settling focus onto the newly created chip 2.
+            inputField(1).config[SemanticsActions.SetText].action!!.invoke(AnnotatedString("1,"))
+            inputField(1).config[SemanticsActions.SetText].action!!.invoke(AnnotatedString("12"))
+            scene.settle()
+            scene.settle()
+
+            // Chip 2 now has focus with caret at the end of "2".
+            val chip2 = inputField(2)
+            assertEquals(TextRange(1), chip2.config[SemanticsProperties.TextSelectionRange])
+
+            // Typing "," at the caret appends after "2" (not ",2") and opens chip 3.
+            chip2.config[SemanticsActions.InsertTextAtCursor].action!!.invoke(AnnotatedString(","))
+            scene.settle()
+
+            inputField(3)
+                .config[SemanticsActions.InsertTextAtCursor]
+                .action!!
+                .invoke(AnnotatedString("3"))
+            scene.settle()
+
+            val literals =
+                ((viewModel.filters.children.single() as FilterNode.Leaf).spec.value
+                        as FilterValue.ListValue)
+                    .literals
+                    .map { it.text }
+            assertEquals(listOf("1", "2", "3"), literals)
+        }
     }
 }
 

@@ -65,6 +65,7 @@ import com.safedb.ui.components.SafeDropdownMenu
 import com.safedb.ui.components.SecondaryButton
 import com.safedb.ui.components.SelectablePill
 import com.safedb.ui.theme.SafeDbTheme
+import com.safedb.ui.util.formatTime
 import com.safedb.ui.util.limitFieldText
 import com.safedb.viewmodel.ExploreViewModel
 import com.safedb.viewmodel.RecipesViewModel
@@ -281,7 +282,7 @@ private fun RunRecipeDialog(
 }
 
 @Composable
-private fun SaveRecipeDialog(
+internal fun SaveRecipeDialog(
     explore: ExploreViewModel,
     existing: ExploreRecipe?,
     onSave: (ExploreRecipe) -> Unit,
@@ -302,7 +303,7 @@ private fun SaveRecipeDialog(
         title = { Text(if (existing == null) "Save recipe" else "Update recipe") },
         text = {
             Column(
-                modifier = Modifier.widthIn(min = 520.dp),
+                modifier = Modifier.widthIn(min = 520.dp).verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 OutlinedTextField(
@@ -560,7 +561,7 @@ internal fun RecipeLibraryDialog(
                         )
                     RecipeCard(
                         name = recipe.name,
-                        description = recipe.description.ifBlank { "Updated ${recipe.updatedAt}" },
+                        description = recipeCardDescription(recipe),
                         modes = recipe.includedModes,
                         queryBacked = recipe.querySpec != null,
                         available =
@@ -842,6 +843,17 @@ internal fun ExploreMode.displayName(): String =
         ExploreMode.Pivot -> "Pivot"
         ExploreMode.Visualization -> "Visualization"
         ExploreMode.Worksheet -> "Worksheet"
+    }
+
+internal fun recipeCardDescription(
+    recipe: ExploreRecipe,
+    nowMs: Long = System.currentTimeMillis(),
+): String =
+    recipe.description.ifBlank {
+        val epochSeconds =
+            recipe.updatedAt.trim().toLongOrNull()?.takeIf { it > 0L } ?: return@ifBlank ""
+        val formatted = formatTime(epochSeconds.toString(), nowMs = nowMs)
+        if (formatted.isBlank()) "" else "Updated $formatted"
     }
 
 @Composable

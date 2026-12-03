@@ -44,6 +44,21 @@ class SchemaMapViewModelTest {
     }
 
     @Test
+    fun fitForwardsAsymmetricTopAndBottomPadding() {
+        val viewModel = SchemaMapViewModel()
+        viewModel.activate("c1", "public")
+        val bounds = Rect(0f, 0f, 400f, 600f)
+        val viewport = Size(1_000f, 500f)
+
+        viewModel.fit(bounds, viewport, padding = 36f, topPadding = 62f, bottomPadding = 56f)
+
+        val top = bounds.top * viewModel.zoom + viewModel.pan.y
+        val bottom = bounds.bottom * viewModel.zoom + viewModel.pan.y
+        assertEquals(62f, top, 0.001f)
+        assertEquals(444f, bottom, 0.001f)
+    }
+
+    @Test
     fun scrollDrivenPanUpdateCanChangeOneAxisWithoutMovingTheOther() {
         val viewModel = SchemaMapViewModel()
         viewModel.activate("c1", "public")

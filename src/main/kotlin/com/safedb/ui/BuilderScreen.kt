@@ -38,8 +38,10 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -48,6 +50,9 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
@@ -103,8 +108,11 @@ internal fun BuilderScreen(
     var showSavePrompt by remember { mutableStateOf(false) }
     var saveQueryName by remember { mutableStateOf("") }
     var resultsHeight by remember { mutableFloatStateOf(RESULTS_PANE_DEFAULT_HEIGHT) }
+    var dragStartHeight by remember { mutableFloatStateOf(RESULTS_PANE_DEFAULT_HEIGHT) }
     var resultsPaneMode by remember { mutableStateOf(ResultsPaneMode.Normal) }
     var resizing by remember { mutableStateOf(false) }
+    var limitInvalid by remember { mutableStateOf(false) }
+    var limitResetVersion by remember { mutableIntStateOf(0) }
     val limitChoices = BUILDER_LIMIT_CHOICES
     val schema = schemaViewModel.schema
     val preliminaryRisk =
@@ -117,6 +125,11 @@ internal fun BuilderScreen(
         (preliminaryRisk as? Outcome.Err)?.message?.let { raw ->
             formatBuilderValidationError(raw, queryViewModel.spec.tables, incompleteFilters)
         }
+    val limitValidationError =
+        BuilderValidationNotice(BUILDER_LIMIT_MIN_ERROR, includePrefix = false).takeIf {
+            limitInvalid
+        }
+    val displayedValidationError = limitValidationError ?: riskValidationError
     val displayedPreliminary =
         displayedPreliminaryAssessment(
             preliminaryEvaluation?.staticAssessment,
@@ -135,6 +148,7 @@ internal fun BuilderScreen(
     // A SQL editor run holds the same app-wide slot: one live query at a time.
     val runAvailable =
         queryViewModel.canRun &&
+            !limitInvalid &&
             riskValidationError == null &&
             connection != null &&
             schema != null &&
@@ -157,7 +171,8 @@ internal fun BuilderScreen(
         onSchemaSelected(selected)
     }
 
-    val visibleQueryError = queryViewModel.error
+    val visibleQueryError =
+        queryViewModel.error.takeUnless { riskDecision?.state == RiskGateState.Blocked }
     val savedQueryError by savedQueriesViewModel.error.collectAsState()
     val showLargeLimitGuidance =
         connection != null &&
@@ -199,27 +214,7 @@ internal fun BuilderScreen(
         onCancel = { showSavePrompt = false },
     )
 
-    Column(
-        modifier =
-            modifier
-                .fillMaxSize()
-                .then(
-                    if (resizing) {
-                        Modifier.pointerInput(Unit) {
-                            detectDragGestures(
-                                onDragEnd = { resizing = false },
-                                onDragCancel = { resizing = false },
-                                onDrag = { change, _ ->
-                                    resultsHeight =
-                                        (resultsHeight - change.position.y).coerceIn(100f, 600f)
-                                },
-                            )
-                        }
-                    } else {
-                        Modifier
-                    },
-                ),
-    ) {
+    Column(modifier = modifier.fillMaxSize()) {
         FlowRow(
             modifier =
                 Modifier.fillMaxWidth()
@@ -264,16 +259,18 @@ internal fun BuilderScreen(
                                 finalRiskEvaluation,
                                 queryViewModel.running,
                                 settings.queryRiskGate,
-                                riskValidationError,
+                                displayedValidationError,
                                 runAvailable = runAvailable,
                             ),
                             style = MaterialTheme.typography.labelSmall,
                             maxLines = 3,
                             overflow = TextOverflow.Ellipsis,
                             color =
-                                when (riskDecision?.state) {
-                                    RiskGateState.Blocked -> MaterialTheme.colorScheme.error
-                                    RiskGateState.ConfirmationRequired ->
+                                when {
+                                    limitInvalid -> MaterialTheme.colorScheme.error
+                                    riskDecision?.state == RiskGateState.Blocked ->
+                                        MaterialTheme.colorScheme.error
+                                    riskDecision?.state == RiskGateState.ConfirmationRequired ->
                                         MaterialTheme.colorScheme.tertiary
                                     else -> MaterialTheme.colorScheme.onSurfaceVariant
                                 },
@@ -315,18 +312,28 @@ internal fun BuilderScreen(
                         LimitChoiceChip(
                             label = builderLimitChoiceLabel(choice),
                             selected = !queryViewModel.uncapped && queryViewModel.limit == choice,
-                            onClick = { queryViewModel.setLimit(choice) },
+                            onClick = {
+                                queryViewModel.setLimit(choice)
+                                limitInvalid = false
+                                limitResetVersion++
+                            },
                         )
                     }
                     LimitChoiceChip(
                         label = BUILDER_ALL_LIMIT_LABEL,
                         selected = queryViewModel.uncapped,
-                        onClick = { queryViewModel.setUncapped(true) },
+                        onClick = {
+                            queryViewModel.setUncapped(true)
+                            limitInvalid = false
+                            limitResetVersion++
+                        },
                     )
                     LimitValueField(
                         limit = queryViewModel.limit,
                         uncapped = queryViewModel.uncapped,
+                        resetVersion = limitResetVersion,
                         onCommit = { parsed -> queryViewModel.setLimit(parsed) },
+                        onInvalidChange = { limitInvalid = it },
                     )
                     TextButton(
                         onClick = {
@@ -344,6 +351,8 @@ internal fun BuilderScreen(
                     TextButton(
                         onClick = {
                             queryViewModel.clear()
+                            limitInvalid = false
+                            limitResetVersion++
                             resultsPaneMode = ResultsPaneMode.Normal
                             resultsHeight = RESULTS_PANE_DEFAULT_HEIGHT
                         },
@@ -586,17 +595,18 @@ internal fun BuilderScreen(
                                     },
                                     onDragStart = {
                                         resizing = true
+                                        dragStartHeight = resultsPaneHeight
                                         resultsHeight =
-                                            when (resultsPaneMode) {
-                                                ResultsPaneMode.Normal -> resultsHeight
-                                                ResultsPaneMode.Maximized -> maxNormalHeight
-                                            }.coerceIn(ResultsPaneMinHeight, maxNormalHeight)
+                                            resultsPaneHeight.coerceIn(
+                                                ResultsPaneMinHeight,
+                                                maxNormalHeight,
+                                            )
                                         resultsPaneMode = ResultsPaneMode.Normal
                                     },
                                     onDragEnd = { resizing = false },
-                                    onDrag = { dragY ->
+                                    onDrag = { totalDeltaDp ->
                                         resultsHeight =
-                                            (resultsHeight - dragY).coerceIn(
+                                            (dragStartHeight - totalDeltaDp).coerceIn(
                                                 ResultsPaneMinHeight,
                                                 maxNormalHeight,
                                             )
@@ -644,23 +654,43 @@ private fun ResultsPaneResizeBar(
         else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.58f)
     val pillColor = if (active) c.actionPrimary else MaterialTheme.colorScheme.surfaceContainerHigh
     val pillContent = if (active) c.onActionPrimary else MaterialTheme.colorScheme.onSurfaceVariant
+    var barCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
+    val density = LocalDensity.current
+    val currentOnDragStart by rememberUpdatedState(onDragStart)
+    val currentOnDragEnd by rememberUpdatedState(onDragEnd)
+    val currentOnDrag by rememberUpdatedState(onDrag)
 
     Box(
         modifier =
             Modifier.fillMaxWidth()
                 .height(ResultsPaneHandleHeight.dp)
                 .background(barColor)
+                .onGloballyPositioned { barCoords = it }
                 .hoverable(interactionSource)
                 .pointerHoverIcon(PointerIcon.Hand)
                 .semantics { contentDescription = "Resize results panel" }
-                .pointerInput(mode) {
+                .pointerInput(Unit) {
+                    var startRootYDp = 0f
                     detectDragGestures(
-                        onDragStart = { onDragStart() },
-                        onDragEnd = { onDragEnd() },
-                        onDragCancel = { onDragEnd() },
-                        onDrag = { change, dragAmount ->
+                        onDragStart = { startOffset ->
+                            val coords = barCoords
+                            startRootYDp =
+                                if (coords != null && coords.isAttached) {
+                                    coords.localToRoot(startOffset).y / density.density
+                                } else {
+                                    0f
+                                }
+                            currentOnDragStart()
+                        },
+                        onDragEnd = { currentOnDragEnd() },
+                        onDragCancel = { currentOnDragEnd() },
+                        onDrag = { change, _ ->
                             change.consume()
-                            onDrag(dragAmount.y)
+                            val coords = barCoords ?: return@detectDragGestures
+                            if (!coords.isAttached) return@detectDragGestures
+                            val currentRootYDp =
+                                coords.localToRoot(change.position).y / density.density
+                            currentOnDrag(currentRootYDp - startRootYDp)
                         },
                     )
                 },

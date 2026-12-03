@@ -355,9 +355,10 @@ fun recipeFields(
 ): List<RecipeField> {
     val referenced = recipeColumnReferences(pivot, worksheet, visualization)
     val labels = displayColumnLabels(sample.columns, spec.tables)
+    val uniqueSampleLabels = uniqueSampleDisplayLabels(sample.columns, labels, spec.tables)
     val tableByAlias = spec.tables.associate { it.alias to it.name }
     return sample.columns
-        .filter { it.name in referenced }
+        .filter { it.name in referenced || uniqueSampleLabels[it.name] in referenced }
         .map { column ->
             val alias = column.name.substringBefore("__", missingDelimiterValue = "")
             RecipeField(

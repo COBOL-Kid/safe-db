@@ -18,9 +18,19 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.unit.dp
 import com.safedb.SchemaSelectionIntent
 import com.safedb.model.ConnectionDef
@@ -158,7 +168,36 @@ internal fun SqlScreen(
         )
     }
 
-    Column(modifier = modifier.fillMaxSize().background(SafeDbTheme.colors.workspaceBackground)) {
+    var dismissSignal by remember { mutableIntStateOf(0) }
+    var rootCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
+    var editorCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
+
+    Column(
+        modifier =
+            modifier
+                .fillMaxSize()
+                .background(SafeDbTheme.colors.workspaceBackground)
+                .onGloballyPositioned { rootCoords = it }
+                .pointerInput(Unit) {
+                    awaitPointerEventScope {
+                        while (true) {
+                            val event = awaitPointerEvent(PointerEventPass.Initial)
+                            if (event.type == PointerEventType.Press) {
+                                val pos = event.changes.firstOrNull()?.position
+                                val root = rootCoords?.takeIf { it.isAttached }
+                                val editor = editorCoords?.takeIf { it.isAttached }
+                                if (pos != null && root != null && editor != null) {
+                                    // Convert Column-local pointer coords across Sidebar to root.
+                                    val rootPos = root.localToRoot(pos)
+                                    if (!editor.boundsInRoot().contains(rootPos)) {
+                                        dismissSignal += 1
+                                    }
+                                }
+                            }
+                        }
+                    }
+                },
+    ) {
         val riskIndicator =
             if (
                 connection != null &&
@@ -256,6 +295,8 @@ internal fun SqlScreen(
                     riskValidationError = riskValidationError,
                     finalRiskEvaluation = finalRiskEvaluation,
                     currentSample = currentSample,
+                    dismissSignal = dismissSignal,
+                    onEditorPositioned = { editorCoords = it },
                     onRun = ::runQuery,
                     onOpenExplore = onOpenExplore,
                 )
@@ -274,6 +315,8 @@ private fun SqlWorkspace(
     riskValidationError: String?,
     finalRiskEvaluation: com.safedb.query.QueryRiskEvaluation?,
     currentSample: BuilderQuerySample?,
+    dismissSignal: Int,
+    onEditorPositioned: (LayoutCoordinates) -> Unit,
     onRun: () -> Unit,
     onOpenExplore: (BuilderQuerySample) -> Unit,
 ) {
@@ -284,6 +327,7 @@ private fun SqlWorkspace(
             onValueChange = sqlViewModel::onTextChanged,
             dialect = dialect,
             backslashEscapes = backslashEscapes,
+            dismissSignal = dismissSignal,
             schema = schema,
             defaultSchema = selectedSchema,
             enabled = true,
@@ -292,7 +336,8 @@ private fun SqlWorkspace(
                 Modifier.fillMaxWidth()
                     .height(190.dp)
                     .padding(horizontal = 24.dp)
-                    .padding(top = 16.dp),
+                    .padding(top = 16.dp)
+                    .onGloballyPositioned(onEditorPositioned),
         )
 
         Column(

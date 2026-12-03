@@ -27,6 +27,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -364,11 +365,14 @@ fun FilterRow(
                 }
                 ValueKind.List -> {
                     val listValue = filter.value as? FilterValue.ListValue
-                    val session = remember(filter.id) { InListSessionState() }
+                    val session =
+                        remember(filter.id, filter.column, filter.op) { InListSessionState() }
                     val currentLiterals = listValue?.literals.orEmpty()
                     session.literals = currentLiterals
                     var pendingSplitState by
-                        remember(filter.id) { mutableStateOf<PendingInListSplit?>(null) }
+                        remember(filter.id, filter.column, filter.op) {
+                            mutableStateOf<PendingInListSplit?>(null)
+                        }
                     if (
                         session.pendingSplit != null &&
                             session.pendingSplit?.targetIndex !in currentLiterals.indices
@@ -376,16 +380,13 @@ fun FilterRow(
                         session.pendingSplit = null
                         pendingSplitState = null
                     }
-                    val listItemFocusRequester = remember(filter.id) { FocusRequester() }
+                    val listItemFocusRequester =
+                        remember(filter.id, filter.column, filter.op) { FocusRequester() }
                     val pendingTargetIndex = pendingSplitState?.targetIndex
                     if (pendingTargetIndex != null) {
                         LaunchedEffect(pendingTargetIndex, currentLiterals.size) {
                             if (pendingTargetIndex in currentLiterals.indices) {
                                 listItemFocusRequester.requestFocus()
-                            }
-                            if (session.pendingSplit?.targetIndex == pendingTargetIndex) {
-                                session.pendingSplit = null
-                                pendingSplitState = null
                             }
                         }
                     }
@@ -424,6 +425,13 @@ fun FilterRow(
                                         shouldFocusValue && index == 0 -> valueFocusRequester
                                         else -> null
                                     },
+                                focusAtEnd = pendingTargetIndex == index,
+                                onFocusGained = {
+                                    if (session.pendingSplit?.targetIndex == index) {
+                                        session.pendingSplit = null
+                                        pendingSplitState = null
+                                    }
+                                },
                             )
                             if ((listValue.literals.size) > 1) {
                                 val removeDescription =
@@ -578,11 +586,15 @@ private fun CompactTextInput(
     contentDescription: String,
     modifier: Modifier = Modifier,
     focusRequester: FocusRequester? = null,
+    focusAtEnd: Boolean = false,
+    onFocusGained: (() -> Unit)? = null,
     onTextChange: ((String) -> String)? = null,
 ) {
     val textStyle =
         MaterialTheme.typography.labelSmall.copy(color = MaterialTheme.colorScheme.onSurface)
     var focused by remember { mutableStateOf(false) }
+    val currentFocusAtEnd by rememberUpdatedState(focusAtEnd)
+    val currentOnFocusGained by rememberUpdatedState(onFocusGained)
     var textFieldValue by remember { mutableStateOf(TextFieldValue(value, TextRange.Zero)) }
     if (textFieldValue.text != value) {
         textFieldValue =
@@ -613,8 +625,17 @@ private fun CompactTextInput(
             modifier =
                 Modifier.fillMaxWidth()
                     .onFocusChanged { state ->
+                        val gainedFocus = !focused && state.isFocused
                         focused = state.isFocused
-                        if (!state.isFocused && textFieldValue.selection != TextRange.Zero) {
+                        if (gainedFocus) {
+                            if (currentFocusAtEnd) {
+                                textFieldValue =
+                                    textFieldValue.copy(
+                                        selection = TextRange(textFieldValue.text.length),
+                                    )
+                            }
+                            currentOnFocusGained?.invoke()
+                        } else if (!state.isFocused && textFieldValue.selection != TextRange.Zero) {
                             textFieldValue = textFieldValue.copy(selection = TextRange.Zero)
                         }
                     }

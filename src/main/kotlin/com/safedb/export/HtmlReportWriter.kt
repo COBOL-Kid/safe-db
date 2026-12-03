@@ -11,6 +11,7 @@ import com.safedb.explore.VisualizationTableColumnKind
 import com.safedb.explore.WorksheetRowKind
 import com.safedb.explore.WorksheetTableProjection
 import com.safedb.explore.displayColumnLabels
+import com.safedb.explore.formatWorksheetCellNumber
 import com.safedb.explore.pivotCellLineageKey
 import com.safedb.explore.visualizationTableColumns
 import com.safedb.model.QueryResult
@@ -296,13 +297,18 @@ internal fun buildWorksheetReport(
         projection.rows.map { row ->
             val cells = buildList {
                 if (projection.hasRowLabels) add(HtmlCell(row.rowLabel.orEmpty()))
-                row.cells.forEach { cell ->
+                row.cells.forEachIndexed { index, cell ->
                     val error = cell.error
                     if (error != null) {
                         add(HtmlCell("Error: $error", err = true))
                     } else {
-                        val (text, numeric) = cellToHtmlDisplay(cell.value)
-                        add(HtmlCell(text, numeric))
+                        val (plainText, numeric) = cellToHtmlDisplay(cell.value)
+                        val formattedText =
+                            formatWorksheetCellNumber(
+                                cell.value,
+                                projection.columns.getOrNull(index)?.numberFormat,
+                            ) ?: plainText
+                        add(HtmlCell(formattedText, numeric))
                     }
                 }
             }

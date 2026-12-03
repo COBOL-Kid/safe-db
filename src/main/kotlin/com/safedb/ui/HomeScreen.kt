@@ -8,18 +8,18 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.lazy.grid.GridCells
-import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -37,6 +37,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -53,6 +54,7 @@ import com.safedb.ui.components.BannerKind
 import com.safedb.ui.components.ConfirmDialog
 import com.safedb.ui.components.DeleteIconButton
 import com.safedb.ui.components.MessageBanner
+import com.safedb.ui.components.SecondaryButton
 import com.safedb.ui.theme.CardShape
 import com.safedb.ui.theme.SafeDbTheme
 import com.safedb.viewmodel.AppViewModel
@@ -63,11 +65,15 @@ fun HomeScreen(
     onNavigate: (AppRoute) -> Unit,
     onNewConnection: () -> Unit,
     onOpenSavedQuery: (com.safedb.model.SavedQuery) -> Unit,
+    queryRestoreError: String? = null,
+    onDismissQueryRestoreError: () -> Unit = viewModel::dismissQueryRestoreError,
 ) {
     val initialLoading by viewModel.initialLoading.collectAsState()
     val connections by viewModel.connections.connections.collectAsState()
     val savedQueries by viewModel.savedQueries.queries.collectAsState()
     val savedQueryError by viewModel.savedQueries.error.collectAsState()
+    val vmQueryRestoreError by viewModel.queryRestoreError.collectAsState()
+    val visibleQueryRestoreError = queryRestoreError ?: vmQueryRestoreError
     var deleteTargetId by remember { mutableStateOf<String?>(null) }
 
     ConfirmDialog(
@@ -113,6 +119,15 @@ fun HomeScreen(
                     kind = BannerKind.ERROR,
                     modifier = Modifier.padding(top = 16.dp),
                 )
+            }
+            visibleQueryRestoreError?.let { error ->
+                MessageBanner(
+                    text = error,
+                    kind = BannerKind.ERROR,
+                    modifier = Modifier.padding(top = 16.dp),
+                ) {
+                    SecondaryButton(onClick = onDismissQueryRestoreError) { Text("Dismiss") }
+                }
             }
 
             Spacer(Modifier.height(40.dp))
@@ -178,24 +193,37 @@ fun HomeScreen(
                     fontWeight = FontWeight.SemiBold,
                 )
                 Spacer(Modifier.height(12.dp))
-                LazyVerticalGrid(
-                    columns = GridCells.Adaptive(minSize = 320.dp),
-                    modifier =
-                        Modifier.fillMaxWidth().height(((savedQueries.size + 1) / 2 * 92).dp),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                    userScrollEnabled = false,
-                ) {
-                    items(savedQueries, key = { it.id }) { query ->
-                        val connectionLabel = connectionName(connections, query.connectionId)
-                        SavedQueryCard(
-                            query = query,
-                            subtitle =
-                                "$connectionLabel · " +
-                                    "${query.spec.tables.size} table${if (query.spec.tables.size == 1) "" else "s"}",
-                            onOpen = { onOpenSavedQuery(query) },
-                            onDelete = { deleteTargetId = query.id },
-                        )
+                BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+                    val columns = if (maxWidth >= 652.dp) 2 else 1
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        savedQueries.chunked(columns).forEach { rowQueries ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Max),
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                rowQueries.forEach { query ->
+                                    key(query.id) {
+                                        val connectionLabel =
+                                            connectionName(connections, query.connectionId)
+                                        SavedQueryCard(
+                                            query = query,
+                                            subtitle =
+                                                "$connectionLabel · " +
+                                                    "${query.spec.tables.size} table${if (query.spec.tables.size == 1) "" else "s"}",
+                                            onOpen = { onOpenSavedQuery(query) },
+                                            onDelete = { deleteTargetId = query.id },
+                                            modifier = Modifier.weight(1f).fillMaxHeight(),
+                                        )
+                                    }
+                                }
+                                if (columns == 2 && rowQueries.size == 1) {
+                                    Spacer(Modifier.weight(1f))
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -291,10 +319,11 @@ private fun SavedQueryCard(
     subtitle: String,
     onOpen: () -> Unit,
     onDelete: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
-    AppCard(modifier = Modifier.testTag("saved-query-${query.id}")) {
+    AppCard(modifier = modifier.testTag("saved-query-${query.id}")) {
         Row(
-            modifier = Modifier.fillMaxWidth().padding(16.dp),
+            modifier = Modifier.fillMaxSize().padding(16.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Column(modifier = Modifier.weight(1f).clickable(onClick = onOpen)) {

@@ -1011,4 +1011,116 @@ class VisualizationConfigPanelTest {
             scope.cancel()
         }
     }
+
+    @Test
+    fun decimalPlacesFieldAllowsClearingViaBackSpaceAndRestoresOnBlur() {
+        val sample =
+            QueryResult(
+                columns =
+                    listOf(
+                        ResultColumn("t0__category", "varchar"),
+                        ResultColumn("t0__amount", "decimal"),
+                    ),
+                rows = listOf(listOf(ResultCell.text("Services"), ResultCell.float(100.0))),
+                rowCount = 1,
+                truncated = false,
+                warnings = emptyList(),
+            )
+        val fields = buildExploreFieldOptions(sample, emptyList())
+        var config by
+            mutableStateOf(
+                VisualizationConfig(
+                    chartType = ChartType.Bar,
+                    x = VisualizationField("t0__category", "category"),
+                    values =
+                        listOf(
+                            VisualizationMeasure(
+                                alias = "sum_amount",
+                                fn = MeasureFn.Sum,
+                                sourceColumn = "t0__amount",
+                                label = "Sum amount",
+                                numberFormat =
+                                    com.safedb.explore.PivotNumberFormat(
+                                        kind = NumberFormatKind.Number,
+                                        decimals = 2,
+                                    ),
+                            ),
+                        ),
+                ),
+            )
+
+        withComposeScene(
+            width = 480,
+            height = 1100,
+            content = {
+                SafeDbTheme(isDark = false) {
+                    VisualizationConfigPanel(
+                        config = config,
+                        sample = sample,
+                        tables = emptyList(),
+                        fields = fields,
+                        memberOptionsFor = { emptyList() },
+                        onConfigChange = { config = it },
+                        onApplyTemplate = { config = it },
+                        onReset = {},
+                        onHide = {},
+                    )
+                }
+            },
+        ) { scene ->
+            scene.click(scene.requireContaining("Options").boundsInRoot.center)
+            scene.settle()
+
+            val decimalsField = scene.requireContaining("Decimal places")
+            decimalsField.config[SemanticsActions.RequestFocus].action!!.invoke()
+            scene.settle()
+            decimalsField.config[SemanticsActions.SetText].action!!.invoke(AnnotatedString(""))
+            scene.settle()
+            assertEquals(
+                "",
+                scene
+                    .requireContaining("Decimal places")
+                    .config[androidx.compose.ui.semantics.SemanticsProperties.EditableText]
+                    .text,
+            )
+            assertEquals(2, config.values.single().numberFormat.decimals)
+
+            scene
+                .requireContaining("Decimal places")
+                .config[SemanticsActions.SetText]
+                .action!!
+                .invoke(AnnotatedString("4"))
+            scene.settle()
+            assertEquals(4, config.values.single().numberFormat.decimals)
+            assertEquals(
+                "4",
+                scene
+                    .requireContaining("Decimal places")
+                    .config[androidx.compose.ui.semantics.SemanticsProperties.EditableText]
+                    .text,
+            )
+
+            scene
+                .requireContaining("Decimal places")
+                .config[SemanticsActions.SetText]
+                .action!!
+                .invoke(AnnotatedString(""))
+            scene.settle()
+            scene
+                .requireContaining("Chart title (automatic when blank)")
+                .config[SemanticsActions.RequestFocus]
+                .action!!
+                .invoke()
+            scene.settle()
+            scene.settle()
+            assertEquals(
+                "4",
+                scene
+                    .requireContaining("Decimal places")
+                    .config[androidx.compose.ui.semantics.SemanticsProperties.EditableText]
+                    .text,
+            )
+            assertEquals(4, config.values.single().numberFormat.decimals)
+        }
+    }
 }

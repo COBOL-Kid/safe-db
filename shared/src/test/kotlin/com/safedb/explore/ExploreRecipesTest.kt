@@ -3,6 +3,7 @@ package com.safedb.explore
 import com.safedb.model.FilterGroup
 import com.safedb.model.QueryResult
 import com.safedb.model.QuerySpec
+import com.safedb.model.ResultCell
 import com.safedb.model.ResultColumn
 import com.safedb.model.TableRef
 import kotlin.test.Test
@@ -268,6 +269,303 @@ class ExploreRecipesTest {
         val fields = recipeFields(sample(), spec(), pivot, worksheet, visualization)
 
         assertEquals(setOf("t0__amount", "t0__status"), fields.map { it.column }.toSet())
+    }
+
+    @Test
+    fun resolveRecipeFieldsMatchesAliasesAndSourceTablesCaseInsensitivelyWithUnaliasedSingleTableFallback() {
+        val recipe =
+            recipe(
+                listOf(
+                    RecipeField("orders__status", "status", "varchar", "orders"),
+                    RecipeField("orders__total", "total", "decimal", "orders"),
+                ),
+            )
+
+        // Oracle/Db2 Builder query with uppercased columns and alias t0 -> ORDERS.
+        val upperBuilderSample =
+            QueryResult(
+                columns =
+                    listOf(
+                        ResultColumn("t0__STATUS", "varchar"),
+                        ResultColumn("t0__TOTAL", "decimal"),
+                    ),
+                rows = emptyList(),
+                rowCount = 0,
+                truncated = false,
+                warnings = emptyList(),
+            )
+        val upperOrdersSpec =
+            QuerySpec(
+                tables = listOf(TableRef("SAFEDB", "ORDERS", "t0")),
+                columns = emptyList(),
+                joins = emptyList(),
+                filters = FilterGroup.empty(),
+                limit = 100,
+            )
+        val builderResolved = resolveRecipeFields(recipe, upperBuilderSample, upperOrdersSpec)
+        assertTrue(builderResolved.unresolved.isEmpty())
+        assertEquals("t0__STATUS", builderResolved.resolved["orders__status"])
+        assertEquals("t0__TOTAL", builderResolved.resolved["orders__total"])
+
+        // Mixed-case alias: O__STATUS vs TableRef(..., alias = "o").
+        val mixedAliasSample =
+            QueryResult(
+                columns =
+                    listOf(
+                        ResultColumn("O__STATUS", "varchar"),
+                        ResultColumn("O__TOTAL", "decimal"),
+                    ),
+                rows = emptyList(),
+                rowCount = 0,
+                truncated = false,
+                warnings = emptyList(),
+            )
+        val lowerAliasSpec =
+            QuerySpec(
+                tables = listOf(TableRef("SAFEDB", "ORDERS", "o")),
+                columns = emptyList(),
+                joins = emptyList(),
+                filters = FilterGroup.empty(),
+                limit = 100,
+            )
+        val aliasResolved = resolveRecipeFields(recipe, mixedAliasSample, lowerAliasSpec)
+        assertTrue(aliasResolved.unresolved.isEmpty())
+        assertEquals("O__STATUS", aliasResolved.resolved["orders__status"])
+        assertEquals("O__TOTAL", aliasResolved.resolved["orders__total"])
+
+        // Unaliased single-table SQL query (e.g. SELECT status, total FROM ORDERS).
+        val unaliasedSample =
+            QueryResult(
+                columns =
+                    listOf(
+                        ResultColumn("STATUS", "varchar"),
+                        ResultColumn("TOTAL", "decimal"),
+                    ),
+                rows = emptyList(),
+                rowCount = 0,
+                truncated = false,
+                warnings = emptyList(),
+            )
+        val sqlOrdersSpec =
+            QuerySpec(
+                tables = listOf(TableRef("SAFEDB", "ORDERS", "ORDERS")),
+                columns = emptyList(),
+                joins = emptyList(),
+                filters = FilterGroup.empty(),
+                limit = 100,
+            )
+        val sqlResolved = resolveRecipeFields(recipe, unaliasedSample, sqlOrdersSpec)
+        assertTrue(sqlResolved.unresolved.isEmpty())
+        assertEquals("STATUS", sqlResolved.resolved["orders__status"])
+        assertEquals("TOTAL", sqlResolved.resolved["orders__total"])
+
+        // Multi-table unaliased SQL or different table keeps sourceTable mismatch unresolved.
+        val multiTableSpec =
+            QuerySpec(
+                tables =
+                    listOf(
+                        TableRef("SAFEDB", "ORDERS", "ORDERS"),
+                        TableRef("SAFEDB", "CUSTOMERS", "CUSTOMERS"),
+                    ),
+                columns = emptyList(),
+                joins = emptyList(),
+                filters = FilterGroup.empty(),
+                limit = 100,
+            )
+        assertEquals(
+            2,
+            resolveRecipeFields(recipe, unaliasedSample, multiTableSpec).unresolved.size,
+        )
+        val refundsSpec =
+            QuerySpec(
+                tables = listOf(TableRef("SAFEDB", "REFUNDS", "REFUNDS")),
+                columns = emptyList(),
+                joins = emptyList(),
+                filters = FilterGroup.empty(),
+                limit = 100,
+            )
+        assertEquals(2, resolveRecipeFields(recipe, unaliasedSample, refundsSpec).unresolved.size)
+    }
+
+    @Test
+    fun recipeFieldsAndRemapRecipeHandleBuilderDisplayLabelsAndExcludeCollisions() {
+        val worksheet =
+            WorksheetConfig(
+                calculations =
+                    listOf(
+                        WorksheetCalculation.RowFormula("c1", "Doubled", "[amount] * 2"),
+                    ),
+            )
+        val fields = recipeFields(sample(), spec(), null, worksheet, null)
+        assertEquals(
+            listOf(RecipeField("t0__amount", "amount", "decimal", "orders")),
+            fields,
+        )
+
+        // Joined tables with duplicate leaf labels use table.column disambiguation.
+        val joinedSpec =
+            QuerySpec(
+                tables =
+                    listOf(
+                        TableRef("public", "orders", "t0"),
+                        TableRef("public", "customers", "t1"),
+                    ),
+                columns = emptyList(),
+                joins = emptyList(),
+                filters = FilterGroup.empty(),
+                limit = 100,
+            )
+        val joinedSample =
+            QueryResult(
+                columns =
+                    listOf(
+                        ResultColumn("t0__id", "int"),
+                        ResultColumn("t1__id", "int"),
+                    ),
+                rows = emptyList(),
+                rowCount = 0,
+                truncated = false,
+                warnings = emptyList(),
+            )
+        val joinedWorksheet =
+            WorksheetConfig(
+                calculations =
+                    listOf(
+                        WorksheetCalculation.RowFormula(
+                            "sum_id",
+                            "Sum IDs",
+                            "[orders.id] + [customers.id]",
+                        ),
+                    ),
+            )
+        val joinedFields = recipeFields(joinedSample, joinedSpec, null, joinedWorksheet, null)
+        assertEquals(setOf("t0__id", "t1__id"), joinedFields.map { it.column }.toSet())
+
+        val sourceRecipe =
+            ExploreRecipe(
+                id = "r1",
+                name = "Doubled Amount",
+                createdAt = "1",
+                updatedAt = "1",
+                defaultMode = ExploreMode.Worksheet,
+                worksheet = worksheet,
+                requiredFields = fields,
+            )
+        val remapped = remapRecipe(sourceRecipe, mapOf("t0__amount" to "t0__price"))
+        val remappedFormula =
+            (remapped.worksheet!!.calculations.single() as WorksheetCalculation.RowFormula).formula
+        assertEquals("[t0__price] * 2", remappedFormula)
+
+        val targetSample =
+            QueryResult(
+                columns = listOf(ResultColumn("t0__price", "decimal")),
+                rows = listOf(listOf(ResultCell.FloatCell(15.0))),
+                rowCount = 1,
+                truncated = false,
+                warnings = emptyList(),
+            )
+        val preview =
+            applyWorksheet(
+                targetSample,
+                remapped.worksheet,
+                listOf(TableRef("public", "orders", "t0")),
+            )
+        assertEquals(0, preview.calculationErrorCount)
+        assertEquals(30.0, (preview.rows.single().cells[1].value as ResultCell.FloatCell).value)
+
+        // Collision exclusions:
+        // 1) Duplicate field.label across two requiredFields is not rewritten.
+        val dupLabelRecipe =
+            ExploreRecipe(
+                id = "dup",
+                name = "Dup",
+                createdAt = "1",
+                updatedAt = "1",
+                defaultMode = ExploreMode.Worksheet,
+                worksheet =
+                    WorksheetConfig(
+                        calculations =
+                            listOf(WorksheetCalculation.RowFormula("c1", "Calc", "[amount] + 1")),
+                    ),
+                requiredFields =
+                    listOf(
+                        RecipeField("t0__amount", "amount", "decimal"),
+                        RecipeField("t1__amount", "amount", "decimal"),
+                    ),
+            )
+        val dupMapped = remapRecipe(dupLabelRecipe, mapOf("t0__amount" to "t0__price"))
+        assertEquals(
+            "[amount] + 1",
+            (dupMapped.worksheet!!.calculations.single() as WorksheetCalculation.RowFormula)
+                .formula,
+        )
+
+        // 2) Explicit mapping key matching field.label takes precedence over label remapping.
+        val explicitKeyRecipe =
+            ExploreRecipe(
+                id = "exp",
+                name = "Explicit",
+                createdAt = "1",
+                updatedAt = "1",
+                defaultMode = ExploreMode.Worksheet,
+                worksheet =
+                    WorksheetConfig(
+                        calculations =
+                            listOf(WorksheetCalculation.RowFormula("c1", "Calc", "[amount] + 1")),
+                    ),
+                requiredFields = listOf(RecipeField("t0__amount", "amount", "decimal")),
+            )
+        val explicitMapped =
+            remapRecipe(
+                explicitKeyRecipe,
+                mapOf("t0__amount" to "t0__price", "amount" to "explicit_col"),
+            )
+        assertEquals(
+            "[explicit_col] + 1",
+            (explicitMapped.worksheet!!.calculations.single() as WorksheetCalculation.RowFormula)
+                .formula,
+        )
+
+        // 3) field.label matching a RowFormula.id is not rewritten, and
+        // 4) field.label matching another requiredField.column is not rewritten.
+        val collisionRecipe =
+            ExploreRecipe(
+                id = "col",
+                name = "Collisions",
+                createdAt = "1",
+                updatedAt = "1",
+                defaultMode = ExploreMode.Worksheet,
+                worksheet =
+                    WorksheetConfig(
+                        calculations =
+                            listOf(
+                                WorksheetCalculation.RowFormula(
+                                    "amount",
+                                    "Base",
+                                    "[t0__amount] * 2",
+                                ),
+                                WorksheetCalculation.RowFormula(
+                                    "c2",
+                                    "UsesBoth",
+                                    "[amount] + [raw_other]",
+                                ),
+                            ),
+                    ),
+                requiredFields =
+                    listOf(
+                        RecipeField("t0__amount", "amount", "decimal"),
+                        RecipeField("t0__other", "raw_other", "decimal"),
+                        RecipeField("raw_other", "other_label", "decimal"),
+                    ),
+            )
+        val collisionMapped =
+            remapRecipe(
+                collisionRecipe,
+                mapOf("t0__amount" to "t0__price", "t0__other" to "t0__new_other"),
+            )
+        val c2Formula =
+            (collisionMapped.worksheet!!.calculations[1] as WorksheetCalculation.RowFormula).formula
+        assertEquals("[amount] + [raw_other]", c2Formula)
     }
 
     private fun recipe(fields: List<RecipeField>) =

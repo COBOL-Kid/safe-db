@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.requiredSize
@@ -28,6 +29,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.wrapContentSize
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.rememberScrollbarAdapter
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
@@ -127,6 +129,7 @@ import com.safedb.ui.components.BannerKind
 import com.safedb.ui.components.CanvasZoomControls
 import com.safedb.ui.components.MessageBanner
 import com.safedb.ui.components.SecondaryButton
+import com.safedb.ui.components.shouldShowMenuScrollbar
 import com.safedb.ui.theme.DataMono
 import com.safedb.ui.theme.SafeDbTheme
 import com.safedb.viewmodel.CANVAS_MAX_ZOOM
@@ -417,6 +420,9 @@ private fun SchemaMapCanvas(
             relationshipGeometry,
         )
     val viewportSize = Size(viewport.width.toFloat(), viewport.height.toFloat())
+    val fitPaddingPx = with(density) { 36.dp.toPx() }
+    val fitTopPaddingPx = with(density) { 62.dp.toPx() }
+    val fitBottomPaddingPx = with(density) { 56.dp.toPx() }
     val horizontalScroll =
         canvasAxisScrollState(
             contentStart = contentBounds.left,
@@ -424,6 +430,7 @@ private fun SchemaMapCanvas(
             viewportSize = viewportSize.width,
             zoom = viewModel.zoom,
             pan = viewModel.pan.x,
+            padding = viewportSize.width / 2f,
         )
     val verticalScroll =
         canvasAxisScrollState(
@@ -432,6 +439,7 @@ private fun SchemaMapCanvas(
             viewportSize = viewportSize.height,
             zoom = viewModel.zoom,
             pan = viewModel.pan.y,
+            padding = viewportSize.height / 2f,
         )
     val currentHorizontalScroll = rememberUpdatedState(horizontalScroll)
     val currentVerticalScroll = rememberUpdatedState(verticalScroll)
@@ -474,7 +482,13 @@ private fun SchemaMapCanvas(
     val viewportReady = viewport.width > 0 && viewport.height > 0
     LaunchedEffect(connectionId, selectedSchema, viewportReady) {
         if (viewportReady && viewModel.consumeInitialFitRequest(connectionId, selectedSchema)) {
-            viewModel.fit(contentBounds, viewportSize)
+            viewModel.fit(
+                contentBounds,
+                viewportSize,
+                padding = fitPaddingPx,
+                topPadding = fitTopPaddingPx,
+                bottomPadding = fitBottomPaddingPx,
+            )
         }
     }
 
@@ -671,10 +685,24 @@ private fun SchemaMapCanvas(
                     Offset(viewport.width / 2f, viewport.height / 2f),
                 )
             },
-            onFit = { viewModel.fit(contentBounds, viewportSize) },
+            onFit = {
+                viewModel.fit(
+                    contentBounds,
+                    viewportSize,
+                    padding = fitPaddingPx,
+                    topPadding = fitTopPaddingPx,
+                    bottomPadding = fitBottomPaddingPx,
+                )
+            },
             onReset = {
                 viewModel.resetLayout()
-                viewModel.fit(baseContentBounds, viewportSize)
+                viewModel.fit(
+                    baseContentBounds,
+                    viewportSize,
+                    padding = fitPaddingPx,
+                    topPadding = fitTopPaddingPx,
+                    bottomPadding = fitBottomPaddingPx,
+                )
             },
             modifier = Modifier.align(Alignment.TopEnd).padding(12.dp),
         )
@@ -1207,7 +1235,8 @@ private fun SchemaMapSearchResults(
     onFocus: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val matches = graph.nodes.filter { it.id in result.nodeIds }.take(6)
+    val matches = graph.nodes.filter { it.id in result.nodeIds }
+    val density = LocalDensity.current
     Surface(
         modifier = modifier.width(244.dp),
         shape = MaterialTheme.shapes.small,
@@ -1216,36 +1245,70 @@ private fun SchemaMapSearchResults(
     ) {
         Column(modifier = Modifier.padding(vertical = 5.dp)) {
             Text(
-                if (matches.isEmpty()) "No matches" else "${result.nodeIds.size} matching tables",
+                if (matches.isEmpty()) "No matches"
+                else pluralCount(matches.size, "matching table", "matching tables"),
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
             )
-            matches.forEach { node ->
-                Row(
-                    modifier =
-                        Modifier.fillMaxWidth()
-                            .clickable { onFocus(node.id) }
-                            .padding(horizontal = 10.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Icon(
-                        if (node.isExternal) Icons.Default.Hub else Icons.Default.TableChart,
-                        contentDescription = null,
-                        modifier = Modifier.size(15.dp),
-                        tint = SafeDbTheme.colors.actionPrimary,
-                    )
-                    Column(modifier = Modifier.padding(start = 7.dp).weight(1f)) {
-                        Text(node.label, style = MaterialTheme.typography.bodySmall, maxLines = 1)
-                        result.columnsByNode[node.id]?.take(3)?.let { columns ->
-                            Text(
-                                columns.joinToString(", "),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
+            if (matches.isNotEmpty()) {
+                val listScroll = rememberScrollState()
+                var listViewportHeightPx by remember { mutableIntStateOf(0) }
+                val showScrollbar =
+                    shouldShowMenuScrollbar(listViewportHeightPx, listScroll.maxValue)
+                Box(modifier = Modifier.fillMaxWidth().heightIn(max = 240.dp)) {
+                    Column(
+                        modifier =
+                            Modifier.fillMaxWidth()
+                                .onSizeChanged { listViewportHeightPx = it.height }
+                                .verticalScroll(listScroll)
+                                .padding(end = if (showScrollbar) 10.dp else 0.dp),
+                    ) {
+                        matches.forEach { node ->
+                            Row(
+                                modifier =
+                                    Modifier.fillMaxWidth()
+                                        .clickable { onFocus(node.id) }
+                                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Icon(
+                                    if (node.isExternal) Icons.Default.Hub
+                                    else Icons.Default.TableChart,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(15.dp),
+                                    tint = SafeDbTheme.colors.actionPrimary,
+                                )
+                                Column(modifier = Modifier.padding(start = 7.dp).weight(1f)) {
+                                    Text(
+                                        node.label,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    result.columnsByNode[node.id]?.take(3)?.let { columns ->
+                                        Text(
+                                            columns.joinToString(", "),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            softWrap = false,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                }
+                            }
                         }
+                    }
+                    if (showScrollbar) {
+                        VerticalScrollbar(
+                            adapter = rememberScrollbarAdapter(listScroll),
+                            modifier =
+                                Modifier.align(Alignment.CenterEnd)
+                                    .height(with(density) { listViewportHeightPx.toDp() })
+                                    .padding(end = 2.dp, top = 2.dp, bottom = 2.dp),
+                        )
                     }
                 }
             }

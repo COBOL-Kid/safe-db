@@ -357,7 +357,7 @@ private fun planUnavailableConfirmation(
                 RiskDecisionReason(
                     code = "plan_unavailable",
                     message =
-                        "Query plan assessment is unavailable: ${explain.message.ifBlank { "plan check failed" }}. Confirm to run with read-only, row-limit, and timeout safeguards.",
+                        "Query plan assessment is unavailable: ${explain.message.trim().trimEnd('.').trim().ifBlank { "plan check failed" }}. Confirm to run with read-only, row-limit, and timeout safeguards.",
                 ),
             ),
     )

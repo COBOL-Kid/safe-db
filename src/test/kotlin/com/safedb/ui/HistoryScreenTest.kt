@@ -318,6 +318,75 @@ class HistoryScreenTest {
             harness.viewModel.close()
         }
     }
+
+    @Test
+    fun longConnectionNameEllipsizesWithoutCrushingChipTimestampOrActionGap() {
+        val longName =
+            "Production Analytics Warehouse Primary Cluster West Europe Read Replica Node 01"
+        val timestamp = Instant.parse("2022-06-15T12:00:00Z").epochSecond.toString()
+        val formattedTime = formatTime(timestamp)
+        val harness =
+            HistoryScreenHarness(
+                entries =
+                    mutableListOf(
+                        HistoryEntry(
+                            id = "h-long",
+                            connectionId = "c1",
+                            connectionName = longName,
+                            spec = sampleQuerySpec(),
+                            rowCount = 42,
+                            warnings = emptyList(),
+                            timestamp = timestamp,
+                        ),
+                    ),
+            )
+        try {
+            withHistoryScreen(harness.viewModel, width = 720, height = 600) { scene ->
+                val nameNode = scene.requireExact(longName)
+                val chipNode = scene.requireExact("42 rows")
+                val timeNode = scene.requireExact(formattedTime)
+                val deleteBtn = scene.requireExact(deleteLabel(longName, timestamp))
+
+                assertTrue(chipNode.boundsInRoot.width > 0f && chipNode.boundsInRoot.height > 0f)
+                assertTrue(chipNode.boundsInRoot.height <= 30f)
+                assertTrue(timeNode.boundsInRoot.width > 0f && timeNode.boundsInRoot.height > 0f)
+                assertTrue(timeNode.boundsInRoot.height <= 30f)
+                assertTrue(
+                    nameNode.boundsInRoot.right <= chipNode.boundsInRoot.left + 0.5f,
+                    "Name overlapped chip: ${nameNode.boundsInRoot} vs ${chipNode.boundsInRoot}",
+                )
+                assertTrue(
+                    chipNode.boundsInRoot.right <= timeNode.boundsInRoot.left + 0.5f,
+                    "Chip overlapped time: ${chipNode.boundsInRoot} vs ${timeNode.boundsInRoot}",
+                )
+                assertTrue(
+                    timeNode.boundsInRoot.right <= deleteBtn.boundsInRoot.left - 11.5f,
+                    "Insufficient 12dp gap before actions: time=${timeNode.boundsInRoot}, delete=${deleteBtn.boundsInRoot}",
+                )
+                scene.assertNoHorizontalOverflow(720)
+            }
+        } finally {
+            harness.viewModel.close()
+        }
+    }
+
+    @Test
+    fun queryRestoreErrorBannerDisplaysAndDismisses() {
+        val harness = HistoryScreenHarness()
+        try {
+            harness.viewModel.restoreQueryForConnection("missing", sampleQuerySpec())
+            withHistoryScreen(harness.viewModel) { scene ->
+                assertNotNull(scene.findContaining("Could not restore query"))
+                scene.click(scene.requireExact("Dismiss").boundsInRoot.center)
+                scene.settle()
+
+                assertNull(harness.viewModel.queryRestoreError.value)
+                assertNull(scene.findContaining("Could not restore query"))
+            }
+        } finally {
+            harness.viewModel.close()
+        }
+    }
 }
 
 private class HistoryScreenHarness(entries: MutableList<HistoryEntry> = defaultHistoryEntries()) {
@@ -381,13 +450,15 @@ private class HistoryScreenService(private val entries: MutableList<HistoryEntry
 
 private fun withHistoryScreen(
     viewModel: AppViewModel,
+    width: Int = 1000,
+    height: Int = 900,
     onRerun: (HistoryEntry) -> Unit = {},
     onNavigate: (AppRoute) -> Unit = {},
     body: (ImageComposeScene) -> Unit,
 ) {
     withComposeScene(
-        width = 1000,
-        height = 900,
+        width = width,
+        height = height,
         content = {
             SafeDbTheme(isDark = false) {
                 HistoryScreen(

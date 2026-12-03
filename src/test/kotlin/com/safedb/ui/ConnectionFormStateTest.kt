@@ -1,5 +1,6 @@
 package com.safedb.ui
 
+import com.safedb.connection.formatConnectionString
 import com.safedb.model.ConnectionDef
 import com.safedb.model.Dialect
 import com.safedb.model.DriverProperty
@@ -526,6 +527,134 @@ class ConnectionFormStateTest {
 
         val editSame = ConnectionFormState(sampleConnection())
         assertNull(editSame.validateForm(existingConnections = listOf(sampleConnection())))
+    }
+
+    @Test
+    fun explicitSslConnectionStringPreservesTransportAcrossSubsequentHostChanges() {
+        val state = ConnectionFormState()
+        state.connectionString = "postgresql://user@db.example.com:5432/app?sslmode=require"
+
+        state.applyParsedInput()
+
+        assertEquals(TransportSecurityMode.EncryptOnly, state.transportMode)
+        assertTrue(state.transportOverridden)
+
+        state.handleHostInput("localhost")
+        assertEquals(TransportSecurityMode.EncryptOnly, state.transportMode)
+    }
+
+    @Test
+    fun editingConnectionStringApplyPreservesOverriddenFlag() {
+        val state = ConnectionFormState(sampleConnection())
+        state.connectionString = "postgresql://readonly@db.example.com/app"
+
+        state.applyParsedInput()
+
+        assertTrue(state.transportOverridden)
+        assertEquals(TransportSecurityMode.VerifyIdentity, state.transportMode)
+
+        state.handleHostInput("localhost")
+        assertEquals(TransportSecurityMode.VerifyIdentity, state.transportMode)
+    }
+
+    @Test
+    fun nonExplicitNewConnectionStringStillAdaptsToHostChanges() {
+        val state = ConnectionFormState()
+        state.connectionString = "postgresql://user@db.example.com:5432/app"
+
+        state.applyParsedInput()
+
+        assertEquals(TransportSecurityMode.VerifyIdentity, state.transportMode)
+        assertFalse(state.transportOverridden)
+
+        state.handleHostInput("localhost")
+        assertEquals(TransportSecurityMode.Disabled, state.transportMode)
+    }
+
+    @Test
+    fun oracleWalletSurvivesApplyAndHostEdits() {
+        val parsedState = ConnectionFormState()
+        parsedState.connectionString =
+            "jdbc:oracle:thin:@//db.example.com:1521/orcl?wallet_location=/wallet"
+
+        parsedState.applyParsedInput()
+
+        assertEquals(Dialect.Oracle, parsedState.dialect)
+        assertEquals("/wallet", parsedState.oracleWalletLocation)
+        assertTrue(parsedState.transportOverridden)
+        val parsedMode = parsedState.transportMode
+
+        parsedState.handleHostInput("localhost")
+        assertEquals("/wallet", parsedState.oracleWalletLocation)
+        assertEquals(parsedMode, parsedState.transportMode)
+
+        val manualState = ConnectionFormState()
+        manualState.selectDialect(Dialect.Oracle)
+        manualState.updateOracleWallet("/manual-wallet")
+        manualState.handleHostInput("db.example.com")
+        assertEquals("/manual-wallet", manualState.oracleWalletLocation)
+    }
+
+    @Test
+    fun ipv6ConnectionStringRoundTripsInEditAndNewForm() {
+        val ipv6Original =
+            sampleConnection()
+                .copy(
+                    host = "::1",
+                    port = 5432,
+                    transportSecurity = TransportSecurity(TransportSecurityMode.Disabled),
+                    driverProperties = emptyList(),
+                )
+        val editState = ConnectionFormState(ipv6Original)
+        assertTrue(editState.connectionString.contains("[::1]:5432"))
+
+        editState.applyParsedInput()
+        assertNull(editState.parseError)
+        assertEquals("::1", editState.host)
+        assertFalse(editState.credentialMaterialChanged())
+        assertNull(editState.validateForm())
+
+        val cases =
+            listOf(
+                Triple(
+                    "postgresql://readonly:secret@[2001:db8::1]:5432/app?sslmode=verify-full",
+                    "[2001:db8::1]:5432",
+                    "2001:db8::1",
+                ),
+                Triple(
+                    "jdbc:sqlserver://[2001:db8::1]:1433;databaseName=app;user=readonly;encrypt=true",
+                    "[2001:db8::1]:1433",
+                    "2001:db8::1",
+                ),
+                Triple(
+                    "jdbc:oracle:thin:@tcps://[2001:db8::1]:2484/orcl?wallet_location=/wallet",
+                    "[2001:db8::1]:2484",
+                    "2001:db8::1",
+                ),
+                Triple(
+                    "jdbc:db2://[::1]:50000/SAFEDB:sslConnection=false;",
+                    "[::1]:50000",
+                    "::1",
+                ),
+            )
+        for ((input, expectedAuthority, expectedHost) in cases) {
+            val state = ConnectionFormState()
+            state.connectionString = input
+            state.applyParsedInput()
+
+            assertNull(state.parseError, "Unexpected parse error for $input: ${state.parseError}")
+            assertEquals(expectedHost, state.host)
+            assertFalse(state.connectionString.contains("secret"))
+            if (state.username.isBlank()) {
+                state.updateUsername("readonly")
+            }
+            assertNull(state.validateForm(), "Unexpected validation error for $input")
+            val formatted = formatConnectionString(state.buildDef())
+            assertTrue(
+                formatted.contains(expectedAuthority),
+                "Expected $expectedAuthority in formatted '$formatted'",
+            )
+        }
     }
 
     private fun sampleConnection() =

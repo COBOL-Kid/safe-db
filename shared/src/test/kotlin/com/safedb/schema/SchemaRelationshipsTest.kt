@@ -311,6 +311,38 @@ class SchemaRelationshipsTest {
     }
 
     @Test
+    fun searchCatalogTablesTrimsSchemaFilterAndPrefersExactCaseBeforeIgnoringCase() {
+        val salesUpper =
+            table(schema = "SAFEDB", name = "customers", columns = listOf(column("id")))
+        val salesMixed = table(schema = "Sales", name = "orders", columns = listOf(column("id")))
+        val salesLower = table(schema = "sales", name = "invoices", columns = listOf(column("id")))
+        val archive = table(schema = "archive", name = "events", columns = listOf(column("id")))
+        val allTables = listOf(salesUpper, salesMixed, salesLower, archive)
+
+        val blankFilter = searchCatalogTables(allTables, query = "", schemaFilter = "   ")
+        assertEquals(4, blankFilter.size)
+
+        val trimmedMatch = searchCatalogTables(allTables, query = "", schemaFilter = "  archive  ")
+        assertEquals(listOf("archive.events"), trimmedMatch.map { it.qualifiedName })
+
+        val caseFallback =
+            searchCatalogTables(allTables, query = "cust", schemaFilter = "  safedb ")
+        assertEquals(listOf("SAFEDB.customers"), caseFallback.map { it.qualifiedName })
+
+        val exactMixed = searchCatalogTables(allTables, query = "", schemaFilter = "Sales")
+        assertEquals(listOf("Sales.orders"), exactMixed.map { it.qualifiedName })
+
+        val exactLower = searchCatalogTables(allTables, query = "", schemaFilter = "sales")
+        assertEquals(listOf("sales.invoices"), exactLower.map { it.qualifiedName })
+
+        val ambiguousFallback = searchCatalogTables(allTables, query = "", schemaFilter = "SALES")
+        assertEquals(
+            listOf("Sales.orders", "sales.invoices"),
+            ambiguousFallback.map { it.qualifiedName },
+        )
+    }
+
+    @Test
     fun directJoinEdgesIncludeOutgoingIncomingAndIndexedCandidates() {
         val customers =
             table(

@@ -4,6 +4,13 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.ImageComposeScene
+import androidx.compose.ui.InternalComposeUiApi
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEvent
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
 import com.safedb.APP_DEFAULT_WINDOW_HEIGHT_DP
 import com.safedb.APP_DEFAULT_WINDOW_WIDTH_DP
@@ -29,6 +36,7 @@ import com.safedb.viewmodel.queryRunResult
 import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
+import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -149,6 +157,111 @@ class SqlChromeLayoutTest {
                         "Write a SELECT; it runs through the same limits and risk checks",
                     ),
                 )
+            }
+        } finally {
+            viewModel.close()
+        }
+    }
+
+    @OptIn(InternalComposeUiApi::class)
+    @Test
+    fun completionPopupDismissesOnOutsideClicksWithoutStealingInsideOrPopupClicks() {
+        var ran = false
+        val viewModel =
+            AppViewModel(SqlChromeService(onRun = { ran = true }), Dispatchers.Unconfined)
+        val appState = AppState()
+        try {
+            val selection = SchemaSelectionIntent("public", SchemaSelectionSource.User)
+            appState.setActiveConnection("c-pg", selection)
+            appState.navigate(AppRoute.Sql)
+            viewModel.schema.load("c-pg", selection = selection) { loaded ->
+                if (loaded) {
+                    viewModel.sqlEditor.onTextChanged(
+                        TextFieldValue("SELECT id FROM ", TextRange(15)),
+                    )
+                }
+            }
+            withComposeScene(
+                width = 1000,
+                height = 700,
+                content = {
+                    SafeDbTheme(isDark = false) {
+                        val activeConnectionId by appState.activeConnectionId.collectAsState()
+                        val connections by viewModel.connections.connections.collectAsState()
+                        AppShellContent(
+                            appState = appState,
+                            viewModel = viewModel,
+                            sqlParseResult =
+                                rememberSqlParseResult(
+                                    sqlText = viewModel.sqlEditor.text.text,
+                                    connection =
+                                        connections.firstOrNull { it.id == activeConnectionId },
+                                    schemaViewModel = viewModel.schema,
+                                ),
+                            sidebarCollapsed = false,
+                            onSidebarCollapsedChange = {},
+                        )
+                    }
+                },
+            ) { scene ->
+                scene.settle()
+                val editor = scene.requireContaining("SELECT id FROM ")
+                editor.config[SemanticsActions.RequestFocus].action!!.invoke()
+                scene.settle()
+                scene.sendKeyEvent(
+                    KeyEvent(Key.Spacebar, KeyEventType.KeyDown, isCtrlPressed = true),
+                )
+                scene.settle()
+                assertNotNull(scene.findContaining("T, customers"))
+
+                // Clicking inside empty space to the right of "SELECT id FROM " keeps the caret at
+                // index 15 and does not falsely trigger outside-press dismissal across the Sidebar.
+                val editorBounds = scene.requireContaining("SELECT id FROM ").boundsInRoot
+                scene.click(Offset(editorBounds.right - 20f, editorBounds.top + 20f))
+                scene.settle()
+                assertNotNull(scene.findContaining("T, customers"))
+
+                // Clicking non-focusable empty results area dismisses popup.
+                scene.click(scene.requireExact("No results yet").boundsInRoot.center)
+                scene.settle()
+                assertNull(scene.findContaining("T, customers"))
+
+                // Re-open and click non-focusable header title -> dismisses popup.
+                editor.config[SemanticsActions.RequestFocus].action!!.invoke()
+                scene.settle()
+                scene.sendKeyEvent(
+                    KeyEvent(Key.Spacebar, KeyEventType.KeyDown, isCtrlPressed = true),
+                )
+                scene.settle()
+                assertNotNull(scene.findContaining("T, customers"))
+                scene.click(scene.requireExact("SQL").boundsInRoot.center)
+                scene.settle()
+                assertNull(scene.findContaining("T, customers"))
+
+                // Re-open and click popup item -> inserts "customers" and closes popup.
+                editor.config[SemanticsActions.RequestFocus].action!!.invoke()
+                scene.settle()
+                scene.sendKeyEvent(
+                    KeyEvent(Key.Spacebar, KeyEventType.KeyDown, isCtrlPressed = true),
+                )
+                scene.settle()
+                scene.click(scene.requireContaining("T, customers").boundsInRoot.center)
+                scene.settle()
+                assertEquals("SELECT id FROM customers", viewModel.sqlEditor.text.text)
+                assertNull(scene.findContaining("T, customers"))
+
+                // Re-open with valid SQL and click Run -> fires on the very first click.
+                editor.config[SemanticsActions.RequestFocus].action!!.invoke()
+                scene.settle()
+                scene.sendKeyEvent(
+                    KeyEvent(Key.Spacebar, KeyEventType.KeyDown, isCtrlPressed = true),
+                )
+                scene.settle()
+                assertNotNull(scene.findContaining("T, customers"))
+                scene.click(scene.requireExact("Run").boundsInRoot.center)
+                scene.settle()
+                assertTrue(ran, "Run button should fire on first click while popup is open")
+                assertNull(scene.findContaining("T, customers"))
             }
         } finally {
             viewModel.close()

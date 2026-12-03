@@ -67,18 +67,102 @@ class SafeDbServiceImplTest {
         SecretsManager.useStoreForTest(FailingDeleteStore())
         val dir = Files.createTempDirectory("safedb-service-test")
         val configStore = ConfigStore.new(dir)
+        val settingsStore = SettingsStore.new(dir)
+        settingsStore.save(
+            Settings.default()
+                .copy(
+                    defaultConnectionId = "c1",
+                    defaultSchema = "public",
+                    lastSelectedSchemas = mapOf("c1" to "public", "c2" to "reporting"),
+                ),
+        )
         val service =
             SafeDbServiceImpl(
                 configStore = configStore,
                 queryStore = QueryStore.new(dir),
-                settingsStore = SettingsStore.new(dir),
+                settingsStore = settingsStore,
             )
         configStore.save(sampleConnection())
 
         assertFailsWith<IllegalStateException> { service.deleteConnection("c1") }
 
         assertEquals("Delete me", configStore.get("c1")?.name)
+        val preserved = settingsStore.load()
+        assertEquals("c1", preserved.defaultConnectionId)
+        assertEquals("public", preserved.defaultSchema)
+        assertEquals(mapOf("c1" to "public", "c2" to "reporting"), preserved.lastSelectedSchemas)
     }
+
+    @Test
+    fun deleteConnectionClearsDefaultConnectionSchemaAndLastSelectedSchemas(): Unit = runBlocking {
+        SecretsManager.useStoreForTest(DisabledMemoryStore())
+        val dir = Files.createTempDirectory("safedb-service-delete-default")
+        try {
+            val configStore = ConfigStore.new(dir)
+            val settingsStore = SettingsStore.new(dir)
+            val service =
+                SafeDbServiceImpl(
+                    configStore = configStore,
+                    queryStore = QueryStore.new(dir),
+                    settingsStore = settingsStore,
+                )
+            service.createConnection(sampleConnection().copy(id = "c1", name = "First"), "pw1")
+            service.createConnection(sampleConnection().copy(id = "c2", name = "Second"), "pw2")
+            settingsStore.save(
+                Settings.default()
+                    .copy(
+                        defaultConnectionId = "c1",
+                        defaultSchema = "public",
+                        lastSelectedSchemas = mapOf("c1" to "public", "c2" to "reporting"),
+                    ),
+            )
+
+            service.deleteConnection("c1")
+
+            val updated = settingsStore.load()
+            assertNull(updated.defaultConnectionId)
+            assertNull(updated.defaultSchema)
+            assertEquals(mapOf("c2" to "reporting"), updated.lastSelectedSchemas)
+        } finally {
+            dir.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
+    fun deleteConnectionPreservesOtherDefaultWhileRemovingDeletedSchemaHistory(): Unit =
+        runBlocking {
+            SecretsManager.useStoreForTest(DisabledMemoryStore())
+            val dir = Files.createTempDirectory("safedb-service-delete-other")
+            try {
+                val configStore = ConfigStore.new(dir)
+                val settingsStore = SettingsStore.new(dir)
+                val service =
+                    SafeDbServiceImpl(
+                        configStore = configStore,
+                        queryStore = QueryStore.new(dir),
+                        settingsStore = settingsStore,
+                    )
+                service.createConnection(sampleConnection().copy(id = "c1", name = "First"), "pw1")
+                service.createConnection(sampleConnection().copy(id = "c2", name = "Second"), "pw2")
+                settingsStore.save(
+                    Settings.default()
+                        .copy(
+                            defaultConnectionId = "c2",
+                            defaultSchema = "reporting",
+                            lastSelectedSchemas = mapOf("c1" to "public", "c2" to "reporting"),
+                        ),
+                )
+
+                service.deleteConnection("c1")
+
+                val updated = settingsStore.load()
+                assertEquals("c2", updated.defaultConnectionId)
+                assertEquals("reporting", updated.defaultSchema)
+                assertEquals(mapOf("c2" to "reporting"), updated.lastSelectedSchemas)
+            } finally {
+                dir.toFile().deleteRecursively()
+            }
+        }
 
     @Test
     fun createConnectionAcceptsEmptyPassword() = runBlocking {

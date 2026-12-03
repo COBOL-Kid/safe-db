@@ -4,8 +4,10 @@ import com.safedb.explore.ExploreMode
 import com.safedb.explore.ExploreRecipe
 import com.safedb.explore.RecipeField
 import com.safedb.explore.WorksheetPreview
+import com.safedb.explore.WorksheetTableProjection
 import com.safedb.explore.applyExplore
 import com.safedb.explore.applyWorksheet
+import com.safedb.explore.projectWorksheetTable
 import com.safedb.explore.remapRecipe
 import com.safedb.explore.resolveRecipeFields
 import com.safedb.explore.withTableAwareLabels
@@ -212,7 +214,8 @@ private suspend fun handleApplyRecipe(
                         "Recipe '${recipe.id}' has no worksheet configuration",
                     )
             val worksheet = applyWorksheet(entry.result, config, entry.tables)
-            worksheetResultReceipt(resultId, entry, worksheet)
+            val projection = projectWorksheetTable(worksheet, config.columnLayout)
+            worksheetResultReceipt(resultId, entry, worksheet, projection)
         }
     }
 }
@@ -221,13 +224,17 @@ private fun worksheetResultReceipt(
     resultId: String,
     entry: StoredResultEntry,
     worksheet: WorksheetPreview,
+    projection: WorksheetTableProjection,
 ): CallToolResult {
-    val columns = worksheet.columns.map { ResultColumn(it.sourceColumn ?: it.id, it.dataType) }
+    val columns =
+        deduplicateColumns(
+            projection.columns.map { ResultColumn(it.sourceColumn ?: it.id, it.dataType) },
+        )
     val converted =
         QueryResult(
             columns = columns,
-            rows = worksheet.rows.map { row -> row.cells.map { it.value } },
-            rowCount = worksheet.rows.size,
+            rows = projection.rows.map { row -> row.cells.map { it.value } },
+            rowCount = projection.rows.size,
             truncated = false,
             warnings = worksheet.warnings,
         )
@@ -242,7 +249,7 @@ private fun worksheetResultReceipt(
         WorksheetResultReceipt(
             resultId = resultId,
             columns = columns,
-            rowCount = worksheet.rows.size,
+            rowCount = projection.rows.size,
             sampleCapped = entry.result.truncated,
             worksheetTruncated = slice.moreRowsRemain || slice.cellsTruncated,
             warnings = worksheet.warnings + worksheet.calculationWarnings(),

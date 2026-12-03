@@ -36,17 +36,28 @@ class McpCliTest {
     }
 
     @Test
-    fun rejectsPasswordFlag() {
-        val error =
-            assertFailsWith<McpCliUsageException> {
-                parseMcpArgs(arrayOf("setup", "--password", "secret"))
-            }
-        assertTrue(error.message!!.contains("password-file"))
-        assertFalse(error.message!!.contains("secret"))
+    fun rejectsPasswordFlag(): Unit {
+        val cases =
+            listOf(
+                arrayOf("setup", "--password", "secret"),
+                arrayOf("setup", "--password=secret"),
+                arrayOf("setup", "-p", "secret"),
+                arrayOf("setup", "-p=secret"),
+                arrayOf("connections", "add", "-p=secret"),
+                arrayOf("setup", "-p="),
+            )
+        cases.forEach { args ->
+            val error =
+                assertFailsWith<McpCliUsageException>("Expected rejection for ${args.toList()}") {
+                    parseMcpArgs(args)
+                }
+            assertTrue(error.message!!.contains("password-file"))
+            assertFalse(error.message!!.contains("secret"))
+        }
     }
 
     @Test
-    fun malformedCommandsAndUnknownFlagsAreRejected() {
+    fun malformedCommandsAndUnknownFlagsAreRejected(): Unit {
         val invalid =
             listOf(
                 arrayOf("unknown"),
@@ -58,6 +69,11 @@ class McpCliTest {
                 arrayOf("setup", "--unknown", "value"),
                 arrayOf("setup", "--name"),
                 arrayOf("setup", "--name="),
+                arrayOf("setup", "--name", ""),
+                arrayOf("setup", "--name", "--host", "localhost"),
+                arrayOf("setup", "--name", "--host=localhost"),
+                arrayOf("setup", "--name", "-p=secret"),
+                arrayOf("connections", "add", "--name", "--dialect", "postgres"),
             )
 
         invalid.forEach { args ->
@@ -65,6 +81,28 @@ class McpCliTest {
                 parseMcpArgs(args)
             }
         }
+    }
+
+    @Test
+    fun allowsDashPrefixedNameValuesWhileRejectingMissingFlagValues(): Unit {
+        val setup =
+            parseMcpArgs(arrayOf("setup", "--name", "-test", "--dialect", "postgres"))
+                as McpCommand.ConnectionsAdd
+        assertEquals("-test", setup.flags.name)
+
+        val add =
+            parseMcpArgs(arrayOf("connections", "add", "--name=-test", "--dialect", "postgres"))
+                as McpCommand.ConnectionsAdd
+        assertEquals("-test", add.flags.name)
+
+        listOf(
+                arrayOf("setup", "--name", "--host", "localhost"),
+                arrayOf("setup", "--name", "--host=localhost"),
+            )
+            .forEach { args ->
+                val error = assertFailsWith<McpCliUsageException> { parseMcpArgs(args) }
+                assertEquals("Missing value for --name", error.message)
+            }
     }
 
     @Test

@@ -763,6 +763,47 @@ class PivotResultToolTest {
             }
         }
     }
+
+    @Test
+    fun pivotResultDeduplicatesDuplicateColumnLabels(): Unit = runBlocking {
+        val service = exploreSampleService()
+        withTempMcpClient(service) { client ->
+            val resultId = storeExploreResult(client)
+            val body =
+                client
+                    .callTool(
+                        "pivot_result",
+                        mapOf(
+                            "result_id" to resultId,
+                            "row_dimensions" to listOf("region"),
+                            "measures" to
+                                listOf(
+                                    Json.parseToJsonElement(
+                                        """{"alias":"m1","fn":"count","label":"Count"}""",
+                                    ),
+                                    Json.parseToJsonElement(
+                                        """{"alias":"m2","fn":"count","label":"Count"}""",
+                                    ),
+                                    Json.parseToJsonElement(
+                                        """{"alias":"m3","fn":"count","label":"Count_2"}""",
+                                    ),
+                                ),
+                            "show_column_totals" to false,
+                        ),
+                    )
+                    .json()
+            val expectedColumns = listOf("region", "Count", "Count_2", "Count_2_2")
+            assertEquals(
+                expectedColumns,
+                body.getValue("columns").jsonArray.map {
+                    it.jsonObject.getValue("name").jsonPrimitive.content
+                },
+            )
+            val rows = body.getValue("rows").jsonArray.map { it.jsonObject }
+            assertTrue(rows.isNotEmpty())
+            rows.forEach { row -> assertEquals(expectedColumns.toSet(), row.keys) }
+        }
+    }
 }
 
 private fun CallToolResult.columnNames(): List<String> =

@@ -221,15 +221,7 @@ internal fun ExploreWorksheet(
                         calculationEditorRevision += 1
                     },
                     onRemove = { calculation ->
-                        onConfigChange(
-                            config.copy(
-                                calculations = config.calculations - calculation,
-                                columnLayout =
-                                    config.columnLayout.filterNot {
-                                        it.ref == WorksheetValueRef.Calculation(calculation.id)
-                                    },
-                            ),
-                        )
+                        onConfigChange(removeWorksheetCalculation(config, calculation))
                         if (editingCalculation?.id == calculation.id) {
                             editingCalculation = null
                             calculationEditorActive = false
@@ -844,9 +836,23 @@ private fun WorksheetActiveFilterChip(
     }
 }
 
+internal fun removeWorksheetCalculation(
+    config: WorksheetConfig,
+    calculation: WorksheetCalculation,
+): WorksheetConfig {
+    val removedRef = WorksheetValueRef.Calculation(calculation.id)
+    return config.copy(
+        calculations = config.calculations - calculation,
+        sorts = config.sorts.filterNot { it.target == removedRef },
+        columnLayout = config.columnLayout.filterNot { it.ref == removedRef },
+    )
+}
+
 internal fun worksheetFilterSummary(filter: WorksheetFilter, columnLabel: String): String =
     when (filter.op) {
-        WorksheetFilterOp.Members -> "$columnLabel: ${filter.includedKeys.size} selected"
+        WorksheetFilterOp.Members ->
+            if (filter.includedKeys.isEmpty()) "$columnLabel: all values"
+            else "$columnLabel: ${filter.includedKeys.size} selected"
         WorksheetFilterOp.Equals -> "$columnLabel = ${filter.value}"
         WorksheetFilterOp.NotEquals -> "$columnLabel != ${filter.value}"
         WorksheetFilterOp.Contains -> "$columnLabel contains ${filter.value}"

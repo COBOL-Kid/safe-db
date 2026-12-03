@@ -121,7 +121,7 @@ internal fun applyConnectTimeouts(
 }
 
 private fun buildPostgresUrl(def: ConnectionDef): String {
-    val base = "jdbc:postgresql://${def.host}:${def.port}/${def.database}"
+    val base = "jdbc:postgresql://${jdbcAuthority(def.host, def.port)}/${def.database}"
     return "$base?sslmode=${def.transportSecurity.mode.postgresSslMode()}"
 }
 
@@ -149,11 +149,11 @@ private fun buildMySqlUrl(def: ConnectionDef): String {
     if (def.transportSecurity.mode == TransportSecurityMode.Disabled) {
         params += "allowPublicKeyRetrieval=true"
     }
-    return "jdbc:mysql://${def.host}:${def.port}/${def.database}?${params.joinToString("&")}"
+    return "jdbc:mysql://${jdbcAuthority(def.host, def.port)}/${def.database}?${params.joinToString("&")}"
 }
 
 private fun buildMssqlUrl(def: ConnectionDef): String =
-    "jdbc:sqlserver://${def.host}:${def.port};databaseName=${def.database};applicationName=$SERVICE_NAME"
+    "jdbc:sqlserver://${jdbcAuthority(def.host, def.port)};databaseName=${def.database};applicationName=$SERVICE_NAME"
 
 // Deliberately not shared with formatConnectionString: connecting pins the certificate host name,
 // while an exported string carries only the properties a driver needs to reproduce the mode.
@@ -179,15 +179,20 @@ private fun applyMssqlSsl(config: HikariConfig, def: ConnectionDef) {
     }
 }
 
-internal fun db2JdbcAuthority(host: String, port: Int): String {
-    val literal = if (host.contains(':')) "[$host]" else host
+internal fun jdbcAuthority(host: String, port: Int): String {
+    val literal =
+        if (host.contains(':') && !(host.startsWith('[') && host.endsWith(']'))) {
+            "[$host]"
+        } else {
+            host
+        }
     return "$literal:$port"
 }
 
 // JCC 12 rejects Driver.connect when sslConnection is in both the URL and the Properties
 // object (ERRORCODE=-4461). The flag is applied only in applyDb2Ssl.
 private fun buildDb2Url(def: ConnectionDef): String =
-    "jdbc:db2://${db2JdbcAuthority(def.host, def.port)}/${def.database}"
+    "jdbc:db2://${jdbcAuthority(def.host, def.port)}/${def.database}"
 
 // sslConnection and hostname validation are pinned after user properties so a pasted
 // driver property cannot turn TLS or BASIC hostname checks off. They stay out of the
@@ -205,15 +210,15 @@ private fun buildOracleUrl(def: ConnectionDef): String {
     OracleAdapter.validateConnectField(def.host, "Host").getOrThrow()
     OracleAdapter.validateConnectField(def.database, "Database").getOrThrow()
     if (def.port == 0) error("Port must be between 1 and 65535")
+    val authority = jdbcAuthority(def.host, def.port)
     return when (def.transportSecurity.mode) {
-        TransportSecurityMode.Disabled ->
-            "jdbc:oracle:thin:@//${def.host}:${def.port}/${def.database}"
+        TransportSecurityMode.Disabled -> "jdbc:oracle:thin:@//$authority/${def.database}"
         else -> {
             val wallet =
                 def.transportSecurity.oracleWalletLocation
                     ?: error("Oracle TCPS requires a wallet location")
             val encoded = OracleAdapter.encodeConnectQueryValue(wallet)
-            "jdbc:oracle:thin:@tcps://${def.host}:${def.port}/${def.database}?wallet_location=$encoded"
+            "jdbc:oracle:thin:@tcps://$authority/${def.database}?wallet_location=$encoded"
         }
     }
 }
@@ -379,7 +384,14 @@ internal fun probeVersion(dataSource: HikariDataSource, sql: String): String =
     }
 
 fun decodeJdbcValue(rs: ResultSet, index: Int, typeName: String): ResultCell {
-    val normalizedType = typeName.uppercase().substringBefore('(')
+    val trimmed = typeName.uppercase().trim()
+    val normalizedType =
+        if (trimmed.endsWith(" UNSIGNED")) {
+            val base = trimmed.removeSuffix(" UNSIGNED").substringBefore('(').trim()
+            if (base in UNSIGNED_INTEGER_TYPES) base else trimmed
+        } else {
+            trimmed.substringBefore('(').trim()
+        }
     return when (normalizedType) {
         in BOOLEAN_TYPES -> readBoolean(rs, index)
         in INTEGER_TYPES -> readInteger(rs, index)
@@ -390,6 +402,8 @@ fun decodeJdbcValue(rs: ResultSet, index: Int, typeName: String): ResultCell {
         else -> readFallback(rs, index)
     }
 }
+
+private val UNSIGNED_INTEGER_TYPES = setOf("TINYINT", "SMALLINT", "MEDIUMINT", "INT", "INTEGER")
 
 private val BOOLEAN_TYPES = setOf("BOOL", "BOOLEAN", "BIT")
 

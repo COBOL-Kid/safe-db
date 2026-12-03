@@ -34,8 +34,10 @@ import com.safedb.explore.PivotGrouping
 import com.safedb.explore.WorksheetFilter
 import com.safedb.explore.WorksheetFilterOp
 import com.safedb.explore.WorksheetGroup
+import com.safedb.explore.displayColumnLabel
 import com.safedb.explore.pivotCellKey
 import com.safedb.model.QueryResult
+import com.safedb.model.ResultCell
 import com.safedb.ui.components.PrimaryButton
 import com.safedb.ui.components.ScrollableMenuColumn
 import com.safedb.ui.components.SecondaryButton
@@ -43,6 +45,28 @@ import com.safedb.ui.components.SectionLabel
 import com.safedb.ui.components.SelectablePill
 import com.safedb.ui.theme.SafeDbTheme
 import java.util.UUID
+
+internal fun isWorksheetFilterValid(
+    op: WorksheetFilterOp,
+    value: String,
+    secondValue: String,
+    includedKeys: Set<String>,
+): Boolean =
+    when (op) {
+        WorksheetFilterOp.Members -> includedKeys.isNotEmpty()
+        WorksheetFilterOp.IsNull,
+        WorksheetFilterOp.IsNotNull -> true
+        WorksheetFilterOp.Between -> value.isNotBlank() && secondValue.isNotBlank()
+        WorksheetFilterOp.Equals,
+        WorksheetFilterOp.NotEquals,
+        WorksheetFilterOp.Contains,
+        WorksheetFilterOp.StartsWith,
+        WorksheetFilterOp.EndsWith,
+        WorksheetFilterOp.GreaterThan,
+        WorksheetFilterOp.GreaterThanOrEqual,
+        WorksheetFilterOp.LessThan,
+        WorksheetFilterOp.LessThanOrEqual -> value.isNotBlank()
+    }
 
 @Composable
 internal fun WorksheetFilterDialog(
@@ -59,57 +83,71 @@ internal fun WorksheetFilterDialog(
     var second by remember { mutableStateOf(existing?.secondValue.orEmpty()) }
     var members by remember { mutableStateOf(existing?.includedKeys.orEmpty()) }
     val index = sample.columns.indexOfFirst { it.name == column }
+    val targetColumn = sample.columns.getOrNull(index)
+    val columnTitle =
+        targetColumn?.let(::displayColumnName) ?: existing?.label ?: displayColumnLabel(column)
     val memberOptions =
         if (index < 0) emptyList()
         else sample.rows.mapNotNull { it.getOrNull(index) }.distinctBy(::pivotCellKey).take(100)
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Filter ${displayColumnName(sample.columns.first { it.name == column })}") },
+        title = { Text("Filter $columnTitle") },
         text = {
             Column(
                 modifier = Modifier.widthIn(min = 480.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                SelectRow("Condition", filterOps(dataType), op, { it.name.toDisplayWords() }) {
-                    op = it
-                }
-                if (op == WorksheetFilterOp.Members) {
-                    ScrollableMenuColumn(maxHeight = 220.dp) {
-                        memberOptions.forEach { cell ->
-                            val key = pivotCellKey(cell)
-                            Row(
-                                modifier =
-                                    Modifier.fillMaxWidth().clickable {
-                                        members =
-                                            if (key in members) members - key else members + key
-                                    },
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Checkbox(checked = key in members, onCheckedChange = null)
-                                Text(
-                                    formatCell(cell),
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
+                if (targetColumn == null) {
+                    Text(
+                        "This column is no longer in the current sample. Remove this filter or cancel.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                } else {
+                    SelectRow("Condition", filterOps(dataType), op, { it.name.toDisplayWords() }) {
+                        op = it
+                    }
+                    if (op == WorksheetFilterOp.Members) {
+                        ScrollableMenuColumn(maxHeight = 220.dp) {
+                            memberOptions.forEach { cell ->
+                                val key = pivotCellKey(cell)
+                                Row(
+                                    modifier =
+                                        Modifier.fillMaxWidth().clickable {
+                                            members =
+                                                if (key in members) members - key else members + key
+                                        },
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Checkbox(checked = key in members, onCheckedChange = null)
+                                    Text(
+                                        if (cell is ResultCell.Null) "(blank)"
+                                        else formatCell(cell),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
                             }
                         }
-                    }
-                } else if (op !in setOf(WorksheetFilterOp.IsNull, WorksheetFilterOp.IsNotNull)) {
-                    OutlinedTextField(
-                        value = value,
-                        onValueChange = { value = it },
-                        label = { Text("Value") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    if (op == WorksheetFilterOp.Between)
+                    } else if (
+                        op !in setOf(WorksheetFilterOp.IsNull, WorksheetFilterOp.IsNotNull)
+                    ) {
                         OutlinedTextField(
-                            value = second,
-                            onValueChange = { second = it },
-                            label = { Text("Upper value") },
+                            value = value,
+                            onValueChange = { value = it },
+                            label = { Text("Value") },
                             singleLine = true,
                             modifier = Modifier.fillMaxWidth(),
                         )
+                        if (op == WorksheetFilterOp.Between)
+                            OutlinedTextField(
+                                value = second,
+                                onValueChange = { second = it },
+                                label = { Text("Upper value") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                    }
                 }
             }
         },
@@ -127,6 +165,8 @@ internal fun WorksheetFilterDialog(
                         ),
                     )
                 },
+                enabled =
+                    targetColumn != null && isWorksheetFilterValid(op, value, second, members),
             ) {
                 Text("Apply")
             }
@@ -150,14 +190,17 @@ internal fun WorksheetGroupDialog(
     onRemove: (() -> Unit)?,
     onDismiss: () -> Unit,
 ) {
+    val initialBin = existing?.grouping as? PivotGrouping.NumberBin
     var grouping by remember { mutableStateOf(existing?.grouping ?: PivotGrouping.Exact) }
-    var binSize by remember { mutableStateOf((grouping as? PivotGrouping.NumberBin)?.size ?: "10") }
+    var binSize by remember { mutableStateOf(initialBin?.size ?: "10") }
+    val binStart = initialBin?.start
     val choices =
         when {
             isTemporalType(dataType) ->
                 listOf<PivotGrouping>(PivotGrouping.Exact) +
                     DateGroupUnit.entries.map(PivotGrouping::Date)
-            isNumericType(dataType) -> listOf(PivotGrouping.Exact, PivotGrouping.NumberBin(binSize))
+            isNumericType(dataType) ->
+                listOf(PivotGrouping.Exact, PivotGrouping.NumberBin(binSize, binStart))
             else -> listOf(PivotGrouping.Exact)
         }
     AlertDialog(
@@ -184,9 +227,10 @@ internal fun WorksheetGroupDialog(
                         value = binSize,
                         onValueChange = {
                             binSize = it
-                            grouping = PivotGrouping.NumberBin(it)
+                            grouping = PivotGrouping.NumberBin(it, binStart)
                         },
                         label = { Text("Bin size") },
+                        isError = validPositiveBinSize(binSize) == null,
                         singleLine = true,
                     )
                 }
@@ -195,12 +239,22 @@ internal fun WorksheetGroupDialog(
         confirmButton = {
             PrimaryButton(
                 onClick = {
+                    val savedGrouping =
+                        when (val current = grouping) {
+                            PivotGrouping.Exact,
+                            is PivotGrouping.Date -> current
+                            is PivotGrouping.NumberBin ->
+                                PivotGrouping.NumberBin(
+                                    size = binSize.trim(),
+                                    start = current.start?.trim()?.ifEmpty { null },
+                                )
+                        }
                     onSave(
                         WorksheetGroup(
                             existing?.id ?: UUID.randomUUID().toString(),
                             column,
                             label = displayLabel,
-                            grouping = grouping,
+                            grouping = savedGrouping,
                         ),
                     )
                 },

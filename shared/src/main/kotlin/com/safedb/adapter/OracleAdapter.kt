@@ -21,9 +21,30 @@ internal fun oracleEncodeConnectQueryValue(value: String): String =
 
 private fun isSafeOracleConnectChar(ch: Char): Boolean = ch.isLetterOrDigit() || ch in "-_./"
 
-internal fun oracleValidateConnectField(field: String, label: String): Result<Unit> {
+private fun isOracleConnectChar(ch: Char): Boolean =
+    ch in 'A'..'Z' || ch in 'a'..'z' || ch in '0'..'9' || ch == '.' || ch == '-' || ch == '_'
+
+private fun isOracleIpv6Host(field: String): Boolean {
+    val candidate =
+        if (field.startsWith('[') && field.endsWith(']')) {
+            field.substring(1, field.length - 1)
+        } else {
+            field
+        }
+    return ':' in candidate &&
+        candidate.all {
+            it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F' || it == ':' || it == '.'
+        }
+}
+
+internal fun oracleValidateConnectField(
+    field: String,
+    label: String,
+    allowIpv6: Boolean = label.equals("Host", ignoreCase = true),
+): Result<Unit> {
     if (field.isEmpty()) return Result.failure(IllegalArgumentException("$label must not be empty"))
-    if (field.any { !(it.isLetterOrDigit() || it == '.' || it == '-' || it == '_') }) {
+    if (allowIpv6 && isOracleIpv6Host(field)) return Result.success(Unit)
+    if (field.any { !isOracleConnectChar(it) }) {
         return Result.failure(IllegalArgumentException("$label contains invalid characters"))
     }
     return Result.success(Unit)

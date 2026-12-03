@@ -148,4 +148,65 @@ class ResultPreviewTest {
                 .endsWith(MCP_CELL_TRUNCATION_MARKER),
         )
     }
+
+    @Test
+    fun deduplicateColumnNamesAndColumnsResolveChainedCollisions(): Unit {
+        assertEquals(emptyList(), deduplicateColumnNames(emptyList()))
+        assertEquals(listOf("a", "b"), deduplicateColumnNames(listOf("a", "b")))
+        assertEquals(
+            listOf("a", "a_2", "a_2_2"),
+            deduplicateColumnNames(listOf("a", "a", "a_2")),
+        )
+        assertEquals(
+            listOf("a", "a_2", "a_3"),
+            deduplicateColumnNames(listOf("a", "a_2", "a")),
+        )
+
+        val dedupedColumns =
+            deduplicateColumns(
+                listOf(
+                    ResultColumn("a", "int"),
+                    ResultColumn("a", "int"),
+                    ResultColumn("a_2", "text"),
+                ),
+            )
+        assertEquals(
+            listOf(
+                ResultColumn("a", "int"),
+                ResultColumn("a_2", "int"),
+                ResultColumn("a_2_2", "text"),
+            ),
+            dedupedColumns,
+        )
+
+        val result =
+            QueryResult(
+                columns =
+                    listOf(
+                        ResultColumn("a", "int"),
+                        ResultColumn("a", "int"),
+                        ResultColumn("a_2", "text"),
+                    ),
+                rows =
+                    listOf(
+                        listOf(
+                            ResultCell.integer(1),
+                            ResultCell.integer(2),
+                            ResultCell.text("three"),
+                        ),
+                    ),
+                rowCount = 1,
+                truncated = false,
+                warnings = emptyList(),
+            )
+        val flattened = flattenRows(result).single()
+        assertEquals(listOf("a", "a_2", "a_2_2"), flattened.keys.toList())
+        assertEquals("1", flattened.getValue("a").jsonPrimitive.content)
+        assertEquals("2", flattened.getValue("a_2").jsonPrimitive.content)
+        assertEquals("three", flattened.getValue("a_2_2").jsonPrimitive.content)
+
+        val sliced = sliceRows(result, offset = 0, limit = 10).rows.single()
+        assertEquals(listOf("a", "a_2", "a_2_2"), sliced.keys.toList())
+        assertEquals("three", sliced.getValue("a_2_2").jsonPrimitive.content)
+    }
 }

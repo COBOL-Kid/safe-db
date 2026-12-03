@@ -987,6 +987,98 @@ class AdapterTest {
         )
     }
 
+    @Test
+    fun jdbcUrlsBracketIpv6HostsAcrossAllDialectsWithoutDoubleBracketing() {
+        val pg =
+            connection(Dialect.Postgres, 5432, TransportSecurityMode.Disabled).copy(host = "::1")
+        assertEquals("jdbc:postgresql://[::1]:5432/app?sslmode=disable", buildJdbcUrl(pg))
+        assertEquals(
+            "jdbc:postgresql://[::1]:5432/app?sslmode=disable",
+            buildJdbcUrl(pg.copy(host = "[::1]")),
+        )
+
+        val mysql =
+            connection(Dialect.MySql, 3306, TransportSecurityMode.VerifyIdentity).copy(host = "::1")
+        assertEquals("jdbc:mysql://[::1]:3306/app?sslMode=VERIFY_IDENTITY", buildJdbcUrl(mysql))
+
+        val mssql =
+            connection(Dialect.Mssql, 1433, TransportSecurityMode.EncryptOnly).copy(host = "::1")
+        assertEquals(
+            "jdbc:sqlserver://[::1]:1433;databaseName=app;applicationName=safe-db",
+            buildJdbcUrl(mssql),
+        )
+
+        val oracleTcp =
+            connection(Dialect.Oracle, 1521, TransportSecurityMode.Disabled).copy(host = "::1")
+        assertEquals("jdbc:oracle:thin:@//[::1]:1521/app", buildJdbcUrl(oracleTcp))
+
+        val oracleTcps =
+            connection(Dialect.Oracle, 1522, TransportSecurityMode.VerifyIdentity)
+                .copy(
+                    host = "::1",
+                    transportSecurity =
+                        TransportSecurity(
+                            TransportSecurityMode.VerifyIdentity,
+                            oracleWalletLocation = "/wallet",
+                        ),
+                )
+        assertEquals(
+            "jdbc:oracle:thin:@tcps://[::1]:1522/app?wallet_location=/wallet",
+            buildJdbcUrl(oracleTcps),
+        )
+
+        val db2 = connection(Dialect.Db2, 50000, TransportSecurityMode.Disabled).copy(host = "::1")
+        assertEquals("jdbc:db2://[::1]:50000/app", buildJdbcUrl(db2))
+        assertEquals("jdbc:db2://[::1]:50000/app", buildJdbcUrl(db2.copy(host = "[::1]")))
+    }
+
+    @Test
+    fun oracleValidateConnectFieldAllowsIpv6HostWhileRejectingColonInDatabase() {
+        assertTrue(OracleAdapter.validateConnectField("::1", "Host").isSuccess)
+        assertTrue(OracleAdapter.validateConnectField("[::1]", "Host").isSuccess)
+        assertTrue(OracleAdapter.validateConnectField("::1", "Database").isFailure)
+        assertTrue(OracleAdapter.validateConnectField("FREEPDB1;foo", "Database").isFailure)
+    }
+
+    @Test
+    fun connectPropagatesValidationErrorsAsIllegalArgumentException() = runBlocking {
+        val badOracle =
+            connection(Dialect.Oracle, 1521, TransportSecurityMode.Disabled)
+                .copy(database = "FREEPDB1;foo")
+        assertFailsWith<IllegalArgumentException> { Adapter.connect(badOracle, "pw") }
+
+        val badMysql =
+            connection(Dialect.MySql, 3306, TransportSecurityMode.Disabled)
+                .copy(database = "safedb_test?foo=bar")
+        assertFailsWith<IllegalArgumentException> { Adapter.connect(badMysql, "pw") }
+        Unit
+    }
+
+    @Test
+    fun jdbcDecoderReadsUnsignedIntegersUpTo32BitAndLeavesBigintUnsignedAsText() {
+        val maxUint32 = 4_294_967_295L
+        for (typeName in
+            listOf(
+                "TINYINT UNSIGNED",
+                "SMALLINT UNSIGNED",
+                "MEDIUMINT UNSIGNED",
+                "INT UNSIGNED",
+                "INT(10) UNSIGNED",
+                "INTEGER UNSIGNED",
+                "int unsigned",
+            )) {
+            val cell = decodeJdbcValue(fakeResultSet(maxUint32), 1, typeName)
+            val integer = assertIs<ResultCell.IntegerCell>(cell, typeName)
+            assertEquals(maxUint32, integer.value, typeName)
+        }
+
+        for (bigintType in listOf("BIGINT UNSIGNED", "BIGINT(20) UNSIGNED")) {
+            val cell = decodeJdbcValue(fakeResultSet("18446744073709551615"), 1, bigintType)
+            val text = assertIs<ResultCell.TextCell>(cell, bigintType)
+            assertEquals("18446744073709551615", text.value.text, bigintType)
+        }
+    }
+
     private fun mysqlConnection(mode: TransportSecurityMode) =
         ConnectionDef(
             id = "mysql-test",

@@ -14,6 +14,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEvent
 import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
@@ -245,6 +246,54 @@ class SqlEditorCompletionStateTest {
             scene.settle()
             assertNull(scene.findContaining("T, users"))
             assertEquals("SELECT id FROM users\n", value.text)
+        }
+    }
+
+    @OptIn(ExperimentalComposeUiApi::class, InternalComposeUiApi::class)
+    @Test
+    fun scrolledEditorAnchorsCompletionPopupInsideEditorViewport() {
+        val prefix = (1..14).joinToString("\n") { "-- line $it" } + "\nSELECT id FROM u"
+        var value by mutableStateOf(TextFieldValue(prefix, TextRange(prefix.length)))
+
+        withComposeScene(
+            width = 640,
+            height = 480,
+            content = {
+                SafeDbTheme(isDark = false) {
+                    SqlEditor(
+                        value = value,
+                        onValueChange = { value = it },
+                        dialect = Dialect.Postgres,
+                        schema = schema,
+                        defaultSchema = "public",
+                        enabled = true,
+                        onRun = {},
+                        modifier = Modifier.fillMaxWidth().height(190.dp).testTag("sql-editor"),
+                    )
+                }
+            },
+        ) { scene ->
+            val editorNode = scene.requireByTag("sql-editor")
+            scene
+                .requireContaining("SELECT id FROM u")
+                .config[SemanticsActions.RequestFocus]
+                .action!!
+                .invoke()
+            scene.settle()
+            scene.scrollTagged("sql-editor", deltaY = 6f, times = 10)
+            scene.sendKeyEvent(KeyEvent(Key.Spacebar, KeyEventType.KeyDown, isCtrlPressed = true))
+            scene.settle()
+
+            val popup = scene.requireContaining("T, users").boundsInRoot
+            val editor = editorNode.boundsInRoot
+            assertTrue(
+                popup.top >= editor.top + 12f - 1f,
+                "popup top ${popup.top} drifted above editor ${editor.top}",
+            )
+            assertTrue(
+                popup.top <= editor.bottom + 1f,
+                "popup top ${popup.top} detached below scrolled editor ${editor.bottom}",
+            )
         }
     }
 }

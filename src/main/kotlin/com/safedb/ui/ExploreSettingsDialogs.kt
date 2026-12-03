@@ -38,6 +38,7 @@ import com.safedb.explore.PivotShowAs
 import com.safedb.explore.ShowAsMode
 import com.safedb.explore.ValueFilterOp
 import com.safedb.explore.evaluatePivotFormula
+import com.safedb.explore.formulaReferences
 import com.safedb.model.ColumnCategory
 import com.safedb.ui.components.PrimaryButton
 import com.safedb.ui.components.SecondaryButton
@@ -81,7 +82,10 @@ internal fun DimensionSettingsDialog(
         shape = DialogShape,
         title = { Text("Field settings", style = MaterialTheme.typography.titleMedium) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
                 OutlinedTextField(
                     value = label,
                     onValueChange = { label = it },
@@ -205,11 +209,64 @@ internal fun DimensionSettingsDialog(
     )
 }
 
+internal fun validatePivotMeasureFormula(
+    measureAlias: String,
+    formula: String,
+    measures: List<PivotMeasure>,
+): String? {
+    if (formula.isBlank()) return "Formula cannot be blank"
+    val allAliases =
+        measures.associate { it.alias to BigDecimal.ONE } + (measureAlias to BigDecimal.ONE)
+    evaluatePivotFormula(formula, allAliases).error?.let {
+        return it
+    }
+    val references = formulaReferences(formula)
+    if (measureAlias in references) {
+        return "Formula cannot reference [$measureAlias]"
+    }
+    val formulaByAlias = measures.associate { it.alias to it.formula }
+    fun dependsOnTarget(start: String): Boolean {
+        val visited = mutableSetOf<String>()
+        val stack = ArrayDeque<String>()
+        stack.addLast(start)
+        while (stack.isNotEmpty()) {
+            val current = stack.removeLast()
+            if (current == measureAlias) return true
+            if (!visited.add(current)) continue
+            val expr = formulaByAlias[current] ?: continue
+            formulaReferences(expr).forEach(stack::addLast)
+        }
+        return false
+    }
+    val cyclicRef = references.firstOrNull(::dependsOnTarget)
+    if (cyclicRef != null) {
+        return "Formula creates a circular reference via [$cyclicRef]"
+    }
+    return null
+}
+
+internal fun nextMeasureLabelOnFunctionChange(
+    currentLabel: String,
+    previousFn: MeasureFn,
+    nextFn: MeasureFn,
+    sourceFieldLabel: String?,
+): String {
+    if (sourceFieldLabel.isNullOrBlank()) return currentLabel
+    val previousAutoLabel = "${previousFn.shortLabel} $sourceFieldLabel"
+    return if (currentLabel.trim() == previousAutoLabel) {
+        "${nextFn.shortLabel} $sourceFieldLabel"
+    } else {
+        currentLabel
+    }
+}
+
 @Composable
 internal fun MeasureSettingsDialog(
     measure: PivotMeasure,
     dimensions: List<PivotDimension>,
     availableFunctions: List<MeasureFn>,
+    measures: List<PivotMeasure> = listOf(measure),
+    sourceFieldLabel: String? = null,
     onSave: (PivotMeasure) -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -226,6 +283,23 @@ internal fun MeasureSettingsDialog(
         remember(measure.alias) { mutableStateOf(measure.numberFormat.thousandsSeparator) }
     var currencyCode by
         remember(measure.alias) { mutableStateOf(measure.numberFormat.currencyCode) }
+    val formulaError =
+        if (measure.formula != null) {
+            validatePivotMeasureFormula(
+                measureAlias = measure.alias,
+                formula = formula,
+                measures = measures,
+            )
+        } else {
+            null
+        }
+    val peerAlias = measures.firstOrNull { it.alias != measure.alias }?.alias
+    val formulaHint =
+        if (peerAlias != null) {
+            "References use stable tokens such as [$peerAlias]"
+        } else {
+            "Use +, −, ×, ÷, parentheses, and numbers or other measure tokens."
+        }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -233,7 +307,7 @@ internal fun MeasureSettingsDialog(
         title = { Text("Value settings", style = MaterialTheme.typography.titleMedium) },
         text = {
             Column(
-                modifier = Modifier.widthIn(min = 520.dp),
+                modifier = Modifier.widthIn(min = 520.dp).verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
                 OutlinedTextField(
@@ -248,9 +322,8 @@ internal fun MeasureSettingsDialog(
                         value = formula,
                         onValueChange = { formula = it },
                         label = { Text("Formula") },
-                        supportingText = {
-                            Text("References use stable tokens such as [${measure.alias}]")
-                        },
+                        supportingText = { Text(formulaError ?: formulaHint) },
+                        isError = formulaError != null,
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
                     )
@@ -261,7 +334,16 @@ internal fun MeasureSettingsDialog(
                         verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         availableFunctions.forEach { option ->
-                            SelectablePill(option.label, function == option) { function = option }
+                            SelectablePill(option.label, function == option) {
+                                label =
+                                    nextMeasureLabelOnFunctionChange(
+                                        currentLabel = label,
+                                        previousFn = function,
+                                        nextFn = option,
+                                        sourceFieldLabel = sourceFieldLabel,
+                                    )
+                                function = option
+                            }
                         }
                     }
                 }
@@ -351,7 +433,8 @@ internal fun MeasureSettingsDialog(
                 },
                 enabled =
                     label.isNotBlank() &&
-                        (measure.formula == null || formula.isNotBlank()) &&
+                        (measure.formula == null ||
+                            (formula.isNotBlank() && formulaError == null)) &&
                         (formatKind != NumberFormatKind.Currency || currencyCode.length == 3),
             ) {
                 Text("Apply")

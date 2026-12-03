@@ -125,7 +125,8 @@ class ConnectionFormState(val original: ConnectionDef? = null) {
             }
             applyTransportSecurity(parsed.transportSecurity)
             transportSettingsChanged = true
-            transportOverridden = false
+            transportOverridden =
+                isEditing || parsed.transportSecurityExplicit || oracleWalletLocation.isNotBlank()
             driverProperties.clear()
             driverProperties.addAll(
                 parsed.driverProperties.map {
@@ -231,7 +232,7 @@ class ConnectionFormState(val original: ConnectionDef? = null) {
     }
 
     private fun applyRecommendedTransport() {
-        applyTransportSecurity(transportPresetForLocation(inferLocation(host)))
+        transportMode = transportPresetForLocation(inferLocation(host)).mode
     }
 
     fun updateOracleWallet(value: String) {

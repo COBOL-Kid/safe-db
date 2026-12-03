@@ -8,6 +8,7 @@ import com.safedb.model.SavedQuery
 import com.safedb.service.FakeSafeDbServiceSupport
 import com.safedb.ui.theme.SafeDbTheme
 import com.safedb.viewmodel.AppViewModel
+import kotlin.math.abs
 import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
@@ -142,6 +143,94 @@ class HomeScreenSavedQueriesTest {
             harness.viewModel.close()
         }
     }
+
+    @Test
+    fun savedQueriesSupportThreeLineTitlesAndEqualRowHeightsInTwoColumns() {
+        val longTitleOne =
+            "Quarterly regional order volume breakdown across enterprise North America and EMEA accounts for annual compliance audit review"
+        val longTitleThree =
+            "Year over year cohort retention and net revenue expansion summary across global enterprise customer segments for board reporting"
+        val harness =
+            HomeScreenHarness(
+                queries =
+                    mutableListOf(
+                        SavedQuery("q1", longTitleOne, "c1", sampleQuerySpec(), "1"),
+                        SavedQuery("q2", "Short query", "c1", sampleQuerySpec(), "2"),
+                        SavedQuery("q3", longTitleThree, "c1", sampleQuerySpec(), "3"),
+                    ),
+            )
+        try {
+            withHomeScreen(harness.viewModel, width = 960, height = 900) { scene ->
+                val card1 = scene.requireByTag("saved-query-q1")
+                val card2 = scene.requireByTag("saved-query-q2")
+                val card3 = scene.requireByTag("saved-query-q3")
+                assertTrue(card1.isInsideWindow(960, 900))
+                assertTrue(card2.isInsideWindow(960, 900))
+                assertTrue(card3.isInsideWindow(960, 900))
+                assertEquals(3, scene.nodesLabeled("Delete saved query").size)
+                assertTrue(
+                    abs(card1.boundsInRoot.height - card2.boundsInRoot.height) <= 1f,
+                    "Row-1 cards should match height: ${card1.boundsInRoot} vs ${card2.boundsInRoot}",
+                )
+                assertTrue(
+                    card1.boundsInRoot.bottom <= card3.boundsInRoot.top - 11f,
+                    "Row 1 overlapped row 2: ${card1.boundsInRoot} vs ${card3.boundsInRoot}",
+                )
+                assertTrue(
+                    card3.boundsInRoot.height > 92f,
+                    "3-line title card should expand beyond 92dp: ${card3.boundsInRoot}",
+                )
+                scene.assertNoHorizontalOverflow(960)
+            }
+        } finally {
+            harness.viewModel.close()
+        }
+    }
+
+    @Test
+    fun savedQueriesStackInSingleColumnBelowBreakpoint() {
+        val harness =
+            HomeScreenHarness(
+                queries =
+                    mutableListOf(
+                        SavedQuery("q1", "First saved query", "c1", sampleQuerySpec(), "1"),
+                        SavedQuery("q2", "Second saved query", "c1", sampleQuerySpec(), "2"),
+                        SavedQuery("q3", "Third saved query", "c1", sampleQuerySpec(), "3"),
+                    ),
+            )
+        try {
+            withHomeScreen(harness.viewModel, width = 600, height = 900) { scene ->
+                val card1 = scene.requireByTag("saved-query-q1")
+                val card2 = scene.requireByTag("saved-query-q2")
+                val card3 = scene.requireByTag("saved-query-q3")
+                assertTrue(card1.boundsInRoot.bottom <= card2.boundsInRoot.top - 11f)
+                assertTrue(card2.boundsInRoot.bottom <= card3.boundsInRoot.top - 11f)
+                assertTrue(card3.isInsideWindow(600, 900))
+                assertEquals(3, scene.nodesLabeled("Delete saved query").size)
+                scene.assertNoHorizontalOverflow(600)
+            }
+        } finally {
+            harness.viewModel.close()
+        }
+    }
+
+    @Test
+    fun queryRestoreErrorBannerDisplaysAndDismisses() {
+        val harness = HomeScreenHarness()
+        try {
+            harness.viewModel.restoreQueryForConnection("missing", sampleQuerySpec())
+            withHomeScreen(harness.viewModel) { scene ->
+                assertNotNull(scene.findContaining("Could not restore query"))
+                scene.click(scene.requireExact("Dismiss").boundsInRoot.center)
+                scene.settle()
+
+                assertNull(harness.viewModel.queryRestoreError.value)
+                assertNull(scene.findContaining("Could not restore query"))
+            }
+        } finally {
+            harness.viewModel.close()
+        }
+    }
 }
 
 private class HomeScreenHarness(
@@ -172,12 +261,14 @@ private class HomeScreenService(private val queries: MutableList<SavedQuery>) :
 
 private fun withHomeScreen(
     viewModel: AppViewModel,
+    width: Int = 1000,
+    height: Int = 900,
     onOpenSavedQuery: (SavedQuery) -> Unit = {},
     body: (ImageComposeScene) -> Unit,
 ) {
     withComposeScene(
-        width = 1000,
-        height = 900,
+        width = width,
+        height = height,
         content = {
             SafeDbTheme(isDark = false) {
                 HomeScreen(

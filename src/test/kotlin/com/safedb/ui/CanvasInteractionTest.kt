@@ -21,7 +21,12 @@ import com.safedb.canvas.CanvasTableLike
 import com.safedb.canvas.routeJoinEdge
 import com.safedb.canvas.tableBounds
 import com.safedb.model.ColumnInfo
+import com.safedb.model.FilterLiteral
+import com.safedb.model.FilterOp
+import com.safedb.model.FilterSpec
+import com.safedb.model.FilterValue
 import com.safedb.model.ForeignKeyInfo
+import com.safedb.model.LiteralKind
 import com.safedb.model.Schema
 import com.safedb.model.TableInfo
 import com.safedb.service.FakeSafeDbServiceSupport
@@ -30,6 +35,7 @@ import com.safedb.viewmodel.CanvasTable
 import com.safedb.viewmodel.QueryViewModel
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -559,6 +565,181 @@ class CanvasInteractionTest {
         assertEquals(1, viewModel.joins.size)
         assertEquals("customer_id", viewModel.joins.single().leftColumn)
         assertEquals("id", viewModel.joins.single().rightColumn)
+    }
+
+    @Test
+    fun draggingRightToLeftBetweenIndexedColumnsCreatesAJoin() {
+        val viewModel =
+            QueryViewModel(CanvasInteractionService, CoroutineScope(Dispatchers.Unconfined))
+        viewModel.addTable(indexedTable("orders", "customer_id"))
+        viewModel.addTable(indexedTable("customers", "id"))
+        viewModel.moveTable("t0", 0f, 0f)
+        viewModel.moveTable("t1", 360f, 0f)
+
+        ImageComposeScene(width = 800, height = 500, density = Density(1f)) {
+                SafeDbTheme(isDark = false) { Canvas(viewModel) }
+            }
+            .use { scene ->
+                scene.render(0L)
+                val source =
+                    scene
+                        .requireExact(joinActionDescription("id", selectingTarget = false))
+                        .boundsInRoot
+                        .center
+                val target =
+                    scene
+                        .requireExact(joinActionDescription("customer_id", selectingTarget = false))
+                        .boundsInRoot
+                        .center
+                scene.drag(source, target)
+                scene.render(100_000_000L)
+            }
+
+        assertEquals(1, viewModel.joins.size)
+        assertEquals("t1", viewModel.joins.single().leftAlias)
+        assertEquals("id", viewModel.joins.single().leftColumn)
+        assertEquals("t0", viewModel.joins.single().rightAlias)
+        assertEquals("customer_id", viewModel.joins.single().rightColumn)
+    }
+
+    @Test
+    fun draggingVerticallyBetweenIndexedColumnsCreatesAJoin() {
+        val viewModel =
+            QueryViewModel(CanvasInteractionService, CoroutineScope(Dispatchers.Unconfined))
+        viewModel.addTable(indexedTable("orders", "customer_id"))
+        viewModel.addTable(indexedTable("customers", "id"))
+        viewModel.moveTable("t0", 0f, 0f)
+        viewModel.moveTable("t1", 0f, 280f)
+
+        ImageComposeScene(width = 800, height = 600, density = Density(1f)) {
+                SafeDbTheme(isDark = false) { Canvas(viewModel) }
+            }
+            .use { scene ->
+                scene.render(0L)
+                val source =
+                    scene
+                        .requireExact(joinActionDescription("customer_id", selectingTarget = false))
+                        .boundsInRoot
+                        .center
+                val target =
+                    scene
+                        .requireExact(joinActionDescription("id", selectingTarget = false))
+                        .boundsInRoot
+                        .center
+                scene.drag(source, target)
+                scene.render(100_000_000L)
+            }
+
+        assertEquals(1, viewModel.joins.size)
+        assertEquals("customer_id", viewModel.joins.single().leftColumn)
+        assertEquals("id", viewModel.joins.single().rightColumn)
+    }
+
+    @Test
+    fun draggingBetweenIndexedColumnsCreatesAJoinWhenZoomedAndPanned() {
+        val viewModel =
+            QueryViewModel(CanvasInteractionService, CoroutineScope(Dispatchers.Unconfined))
+        viewModel.addTable(indexedTable("orders", "customer_id"))
+        viewModel.addTable(indexedTable("customers", "id"))
+        viewModel.moveTable("t0", 0f, 0f)
+        viewModel.moveTable("t1", 360f, 0f)
+        viewModel.canvasViewport.setZoom(0.75f)
+        viewModel.canvasViewport.updatePan(Offset(40f, 30f))
+
+        ImageComposeScene(width = 800, height = 500, density = Density(1f)) {
+                SafeDbTheme(isDark = false) { Canvas(viewModel) }
+            }
+            .use { scene ->
+                scene.render(0L)
+                val source =
+                    scene
+                        .requireExact(joinActionDescription("id", selectingTarget = false))
+                        .boundsInRoot
+                        .center
+                val target =
+                    scene
+                        .requireExact(joinActionDescription("customer_id", selectingTarget = false))
+                        .boundsInRoot
+                        .center
+                scene.drag(source, target)
+                scene.render(100_000_000L)
+            }
+
+        assertEquals(1, viewModel.joins.size)
+        assertEquals("id", viewModel.joins.single().leftColumn)
+        assertEquals("customer_id", viewModel.joins.single().rightColumn)
+    }
+
+    @Test
+    fun draggingJoinToEmptyCanvasCancelsWithoutCreatingJoin() {
+        val viewModel =
+            QueryViewModel(CanvasInteractionService, CoroutineScope(Dispatchers.Unconfined))
+        viewModel.addTable(indexedTable("orders", "customer_id"))
+        viewModel.addTable(indexedTable("customers", "id"))
+        viewModel.moveTable("t0", 0f, 0f)
+        viewModel.moveTable("t1", 360f, 0f)
+
+        ImageComposeScene(width = 800, height = 500, density = Density(1f)) {
+                SafeDbTheme(isDark = false) { Canvas(viewModel) }
+            }
+            .use { scene ->
+                scene.render(0L)
+                val source =
+                    scene
+                        .requireExact(joinActionDescription("customer_id", selectingTarget = false))
+                        .boundsInRoot
+                        .center
+                scene.drag(source, Offset(700f, 380f))
+                scene.render(100_000_000L)
+                scene.requireExact(joinActionDescription("id", selectingTarget = false))
+            }
+
+        assertTrue(viewModel.joins.isEmpty())
+    }
+
+    @Test
+    fun narrowFooterTruncatesSummaryPillWithoutOverlappingZoomControls() {
+        val viewModel =
+            QueryViewModel(CanvasInteractionService, CoroutineScope(Dispatchers.Unconfined))
+        viewModel.addTable(wideTable("orders", columnCount = 6))
+        viewModel.addTable(wideTable("customers", columnCount = 6))
+        viewModel.toggleAllColumns("t0")
+        viewModel.toggleAllColumns("t1")
+        viewModel.addFilter(
+            FilterSpec(
+                id = "f-1",
+                tableAlias = "t0",
+                column = "col_0",
+                op = FilterOp.Eq,
+                value = FilterValue.Single(FilterLiteral(LiteralKind.Text, "abc")),
+            ),
+        )
+
+        ImageComposeScene(width = 439, height = 500, density = Density(1f)) {
+                SafeDbTheme(isDark = false) { Canvas(viewModel) }
+            }
+            .use { scene ->
+                scene.render(0L)
+                val summary = scene.requireContaining("2 tables")
+                val zoomOut = scene.requireExact("Zoom out")
+                val resetView = scene.requireExact("Reset view")
+                assertFalse(
+                    rectsOverlap(summary.boundsInRoot, zoomOut.boundsInRoot),
+                    "summary ${summary.boundsInRoot} overlapped zoomOut ${zoomOut.boundsInRoot}",
+                )
+                assertTrue(
+                    summary.boundsInRoot.right <= zoomOut.boundsInRoot.left + 0.5f,
+                    "summary ${summary.boundsInRoot} extended into zoom controls ${zoomOut.boundsInRoot}",
+                )
+                assertTrue(
+                    summary.boundsInRoot.height <= 36f,
+                    "summary wrapped vertically: ${summary.boundsInRoot}",
+                )
+                assertTrue(
+                    resetView.boundsInRoot.right <= 439f + 0.5f,
+                    "zoom controls overflowed narrow canvas: ${resetView.boundsInRoot}",
+                )
+            }
     }
 }
 

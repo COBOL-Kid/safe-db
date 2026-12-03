@@ -1187,6 +1187,341 @@ class ApplyExploreTest {
         )
     }
 
+    @Test
+    fun numericDimensionsSortNumericallyAcrossLabelAndExploreSortsWhileTextRemainsLexicographic() {
+        val sample =
+            QueryResult(
+                columns =
+                    listOf(
+                        ResultColumn("int_col", "int"),
+                        ResultColumn("dec_text", "decimal"),
+                        ResultColumn("text_code", "varchar"),
+                    ),
+                rows =
+                    listOf(
+                        listOf(
+                            ResultCell.IntegerCell(10),
+                            ResultCell.text("146.97"),
+                            ResultCell.text("10"),
+                        ),
+                        listOf(
+                            ResultCell.IntegerCell(2),
+                            ResultCell.text("25.68"),
+                            ResultCell.text("2"),
+                        ),
+                        listOf(
+                            ResultCell.IntegerCell(1),
+                            ResultCell.text("501.23"),
+                            ResultCell.text("1"),
+                        ),
+                        listOf(
+                            ResultCell.IntegerCell(12),
+                            ResultCell.text("87.34"),
+                            ResultCell.text("12"),
+                        ),
+                        listOf(
+                            ResultCell.IntegerCell(11),
+                            ResultCell.Null,
+                            ResultCell.text("11"),
+                        ),
+                    ),
+                rowCount = 5,
+                truncated = false,
+                warnings = emptyList(),
+            )
+
+        val intLabelAsc =
+            applyExplore(
+                sample,
+                ExploreConfig(
+                    rowDimensions =
+                        listOf(
+                            PivotDimension("int_col", sortMode = DimensionSortMode.LabelAscending),
+                        ),
+                    showColumnTotals = false,
+                ),
+            )
+        assertEquals(
+            listOf("1", "2", "10", "11", "12"),
+            intLabelAsc.layout.rowEntries.map { it.label },
+        )
+
+        val intLabelDesc =
+            applyExplore(
+                sample,
+                ExploreConfig(
+                    rowDimensions =
+                        listOf(
+                            PivotDimension("int_col", sortMode = DimensionSortMode.LabelDescending),
+                        ),
+                    showColumnTotals = false,
+                ),
+            )
+        assertEquals(
+            listOf("12", "11", "10", "2", "1"),
+            intLabelDesc.layout.rowEntries.map { it.label },
+        )
+
+        val decExploreAsc =
+            applyExplore(
+                sample,
+                ExploreConfig(
+                    rowDimensions =
+                        listOf(
+                            PivotDimension("dec_text", sortMode = DimensionSortMode.SourceOrder),
+                        ),
+                    sort = ExploreSort(ExploreSortTarget.Dimension("dec_text"), SortDir.Asc),
+                    showColumnTotals = false,
+                ),
+            )
+        assertEquals(
+            listOf("(blank)", "25.68", "87.34", "146.97", "501.23"),
+            decExploreAsc.layout.rowEntries.map { it.label },
+        )
+
+        val decExploreColDesc =
+            applyExplore(
+                sample,
+                ExploreConfig(
+                    columnDimensions =
+                        listOf(
+                            PivotDimension("dec_text", sortMode = DimensionSortMode.SourceOrder),
+                        ),
+                    sort = ExploreSort(ExploreSortTarget.Dimension("dec_text"), SortDir.Desc),
+                    showRowTotals = false,
+                    showColumnTotals = false,
+                ),
+            )
+        assertEquals(
+            listOf("501.23", "146.97", "87.34", "25.68", "(blank)"),
+            decExploreColDesc.layout.columnLeaves.map { it.labels.single() },
+        )
+
+        val varcharAsc =
+            applyExplore(
+                sample,
+                ExploreConfig(
+                    rowDimensions =
+                        listOf(
+                            PivotDimension(
+                                "text_code",
+                                sortMode = DimensionSortMode.LabelAscending,
+                            ),
+                        ),
+                    showColumnTotals = false,
+                ),
+            )
+        assertEquals(
+            listOf("1", "10", "11", "12", "2"),
+            varcharAsc.layout.rowEntries.map { it.label },
+        )
+    }
+
+    @Test
+    fun nestedRowTopNValueFilterExcludesFilteredChildrenFromSubtotalsTotalsAndPercentages() {
+        val sample =
+            QueryResult(
+                columns =
+                    listOf(
+                        ResultColumn("status", "varchar"),
+                        ResultColumn("shipping_city", "varchar"),
+                        ResultColumn("total", "bigint"),
+                    ),
+                rows =
+                    listOf(
+                        listOf(
+                            ResultCell.text("pending"),
+                            ResultCell.text("Austin"),
+                            ResultCell.IntegerCell(100),
+                        ),
+                        listOf(
+                            ResultCell.text("pending"),
+                            ResultCell.text("Boston"),
+                            ResultCell.IntegerCell(30),
+                        ),
+                        listOf(
+                            ResultCell.text("shipped"),
+                            ResultCell.text("Denver"),
+                            ResultCell.IntegerCell(200),
+                        ),
+                        listOf(
+                            ResultCell.text("shipped"),
+                            ResultCell.text("El Paso"),
+                            ResultCell.IntegerCell(50),
+                        ),
+                    ),
+                rowCount = 4,
+                truncated = false,
+                warnings = emptyList(),
+            )
+        val baseConfig =
+            ExploreConfig(
+                rowDimensions =
+                    listOf(
+                        PivotDimension("status", "Status", id = "status"),
+                        PivotDimension("shipping_city", "City", id = "city"),
+                    ),
+                measures =
+                    listOf(
+                        PivotMeasure("sum", MeasureFn.Sum, "total", "Total"),
+                        PivotMeasure(
+                            "pct",
+                            MeasureFn.Sum,
+                            "total",
+                            "% Total",
+                            showAs = PivotShowAs(ShowAsMode.PercentGrandTotal),
+                        ),
+                    ),
+                filters =
+                    listOf(
+                        PivotFilter.Value(
+                            id = "vf",
+                            column = "shipping_city",
+                            label = "City",
+                            measureAlias = "sum",
+                            op = ValueFilterOp.Top,
+                            count = 1,
+                        ),
+                    ),
+                showSubtotals = true,
+                subtotalPosition = SubtotalPosition.Bottom,
+                showRowTotals = false,
+                showColumnTotals = true,
+            )
+
+        val expanded = applyExplore(sample, baseConfig)
+        assertEquals(
+            listOf("Austin", "pending total", "Denver", "shipped total", "Total"),
+            expanded.layout.rowEntries.map { it.label },
+        )
+        assertEquals(
+            listOf(
+                ResultCell.IntegerCell(100),
+                ResultCell.IntegerCell(100),
+                ResultCell.IntegerCell(200),
+                ResultCell.IntegerCell(200),
+                ResultCell.IntegerCell(300),
+            ),
+            expanded.result.rows.map { it[2] },
+        )
+        val leafShares =
+            expanded.layout.rowEntries
+                .zip(expanded.result.rows)
+                .filter { (entry, _) -> entry.kind == PivotRowKind.Leaf }
+                .sumOf { (_, row) -> (row[3] as ResultCell.FloatCell).value }
+        assertEquals(1.0, leafShares, 0.0001)
+
+        val pendingPath = expanded.layout.rowEntries.first { it.label == "pending total" }.pathKey
+        val collapsed =
+            applyExplore(sample, baseConfig.copy(collapsedRowPaths = setOf(pendingPath)))
+        assertEquals(
+            listOf("pending", "Denver", "shipped total", "Total"),
+            collapsed.layout.rowEntries.map { it.label },
+        )
+        assertEquals(
+            listOf(
+                ResultCell.IntegerCell(100),
+                ResultCell.IntegerCell(200),
+                ResultCell.IntegerCell(200),
+                ResultCell.IntegerCell(300),
+            ),
+            collapsed.result.rows.map { it[2] },
+        )
+    }
+
+    @Test
+    fun collapsedParentColumnSurvivesColumnTopNValueFilter() {
+        val sample =
+            QueryResult(
+                columns =
+                    listOf(
+                        ResultColumn("region", "varchar"),
+                        ResultColumn("status", "varchar"),
+                        ResultColumn("shipping_city", "varchar"),
+                        ResultColumn("total", "bigint"),
+                    ),
+                rows =
+                    listOf(
+                        listOf(
+                            ResultCell.text("East"),
+                            ResultCell.text("pending"),
+                            ResultCell.text("Austin"),
+                            ResultCell.IntegerCell(100),
+                        ),
+                        listOf(
+                            ResultCell.text("East"),
+                            ResultCell.text("pending"),
+                            ResultCell.text("Boston"),
+                            ResultCell.IntegerCell(40),
+                        ),
+                        listOf(
+                            ResultCell.text("East"),
+                            ResultCell.text("shipped"),
+                            ResultCell.text("Denver"),
+                            ResultCell.IntegerCell(200),
+                        ),
+                        listOf(
+                            ResultCell.text("East"),
+                            ResultCell.text("shipped"),
+                            ResultCell.text("El Paso"),
+                            ResultCell.IntegerCell(60),
+                        ),
+                    ),
+                rowCount = 4,
+                truncated = false,
+                warnings = emptyList(),
+            )
+
+        val preview =
+            applyExplore(
+                sample,
+                ExploreConfig(
+                    rowDimensions = listOf(PivotDimension("region", "Region")),
+                    columnDimensions =
+                        listOf(
+                            PivotDimension("status", "Status"),
+                            PivotDimension("shipping_city", "City"),
+                        ),
+                    measures = listOf(PivotMeasure("sum", MeasureFn.Sum, "total", "Total")),
+                    filters =
+                        listOf(
+                            PivotFilter.Value(
+                                id = "vf-col",
+                                column = "shipping_city",
+                                label = "City",
+                                measureAlias = "sum",
+                                op = ValueFilterOp.Top,
+                                count = 1,
+                            ),
+                        ),
+                    collapsedColumnPaths = setOf(pivotCellKey(ResultCell.text("shipped"))),
+                    showSubtotals = true,
+                    showRowTotals = true,
+                    showColumnTotals = false,
+                ),
+            )
+
+        assertEquals(
+            listOf(
+                listOf("pending", "Austin"),
+                listOf("pending total"),
+                listOf("shipped"),
+                listOf("Total"),
+            ),
+            preview.layout.columnLeaves.map { it.labels },
+        )
+        assertEquals(
+            listOf(
+                ResultCell.text("East"),
+                ResultCell.IntegerCell(100),
+                ResultCell.IntegerCell(100),
+                ResultCell.IntegerCell(200),
+                ResultCell.IntegerCell(300),
+            ),
+            preview.result.rows.single(),
+        )
+    }
+
     private fun twoDimensionRegionStatusPivot(showSubtotals: Boolean): ExplorePreviewResult =
         applyExplore(
             sampleResult(),

@@ -4,7 +4,9 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -14,7 +16,9 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -41,6 +45,7 @@ import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Popup
@@ -70,9 +75,15 @@ internal fun SqlEditor(
     // MySQL session string mode (see mySqlBackslashEscapes); keeps highlighting and completion
     // consistent with how the parse treats backslash literals.
     backslashEscapes: Boolean? = null,
+    dismissSignal: Int = 0,
 ) {
     val scheme = rememberSqlHighlightScheme()
     var completionOpen by remember { mutableStateOf(false) }
+    var lastDismissSignal by remember { mutableIntStateOf(dismissSignal) }
+    if (dismissSignal != lastDismissSignal) {
+        lastDismissSignal = dismissSignal
+        if (dismissSignal > 0) completionOpen = false
+    }
     var selectedIndex by remember { mutableIntStateOf(0) }
     var layoutResult by remember { mutableStateOf<TextLayoutResult?>(null) }
     val density = LocalDensity.current
@@ -106,112 +117,120 @@ internal fun SqlEditor(
         completionOpen = item.insertText.endsWith(".")
     }
 
-    Box(
+    val scrollState = rememberScrollState()
+
+    BoxWithConstraints(
         modifier =
             modifier
                 .border(1.dp, MaterialTheme.colorScheme.outline, MaterialTheme.shapes.small)
                 .background(MaterialTheme.colorScheme.surface, MaterialTheme.shapes.small),
     ) {
-        BasicTextField(
-            value = value,
-            onValueChange = { updated ->
-                val typedText = updated.text != value.text
-                onValueChange(updated)
-                val request = dialect?.let {
-                    SqlCompletionRequest(
-                        text = updated.text,
-                        caret = updated.selection.start,
-                        dialect = it,
-                        schema = schema,
-                        defaultSchema = defaultSchema,
-                        mySqlBackslashEscapes = backslashEscapes,
-                    )
-                }
-                if (typedText) {
-                    completionOpen =
-                        updated.text.length > value.text.length &&
-                            request != null &&
-                            shouldAutoOpenCompletion(request, typed = true)
-                } else if (
-                    updated.selection != value.selection &&
-                        updated.selection.collapsed &&
-                        request != null &&
-                        shouldAutoOpenCompletion(request, typed = false)
-                ) {
-                    // Caret moves may open the popup but never force it closed.
-                    completionOpen = true
-                }
-            },
-            enabled = enabled,
-            modifier =
-                Modifier.fillMaxSize()
-                    .padding(EditorPadding)
-                    .onFocusChanged { if (!it.isFocused) completionOpen = false }
-                    .onPreviewKeyEvent { event ->
-                        if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
-                        val shortcut = event.isCtrlPressed || event.isMetaPressed
-                        when {
-                            shortcut && event.key == Key.Enter -> {
-                                completionOpen = false
-                                onRun()
-                                true
-                            }
-                            shortcut && event.key == Key.Spacebar -> {
-                                completionOpen = true
-                                true
-                            }
-                            popupVisible && event.key == Key.DirectionDown -> {
-                                selectedIndex = (selectedIndex + 1).coerceAtMost(items.lastIndex)
-                                true
-                            }
-                            popupVisible && event.key == Key.DirectionUp -> {
-                                selectedIndex = (selectedIndex - 1).coerceAtLeast(0)
-                                true
-                            }
-                            popupVisible && event.key == Key.Tab -> {
-                                items.getOrNull(selectedIndex)?.let(::applyCompletion)
-                                true
-                            }
-                            popupVisible && event.key == Key.Enter -> {
-                                val selected = items.getOrNull(selectedIndex)
-                                if (
-                                    selected != null &&
-                                        completion != null &&
-                                        isExactCompletionMatch(value.text, completion, selected)
-                                ) {
-                                    completionOpen = false
-                                    false
-                                } else {
-                                    selected?.let(::applyCompletion)
-                                    true
-                                }
-                            }
-                            popupVisible && event.key == Key.Escape -> {
-                                completionOpen = false
-                                true
-                            }
-                            else -> false
-                        }
-                    },
-            textStyle = DataMono.copy(color = MaterialTheme.colorScheme.onSurface),
-            cursorBrush = SolidColor(SafeDbTheme.colors.actionPrimary),
-            visualTransformation =
-                dialect?.let { SqlSyntaxTransformation(it, scheme, backslashEscapes) }
-                    ?: VisualTransformationNone,
-            onTextLayout = { layoutResult = it },
-            decorationBox = { inner ->
-                Box {
-                    if (value.text.isEmpty()) {
-                        Text(
-                            "SELECT … FROM table WHERE …   (Ctrl/Cmd+Enter runs, Ctrl/Cmd+Space completes)",
-                            style = DataMono,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        val editorMinHeight = if (constraints.hasBoundedHeight) maxHeight else Dp.Unspecified
+        val editorHeightPx = constraints.maxHeight
+        Box(modifier = Modifier.fillMaxSize().verticalScroll(scrollState)) {
+            BasicTextField(
+                value = value,
+                onValueChange = { updated ->
+                    val typedText = updated.text != value.text
+                    onValueChange(updated)
+                    val request = dialect?.let {
+                        SqlCompletionRequest(
+                            text = updated.text,
+                            caret = updated.selection.start,
+                            dialect = it,
+                            schema = schema,
+                            defaultSchema = defaultSchema,
+                            mySqlBackslashEscapes = backslashEscapes,
                         )
                     }
-                    inner()
-                }
-            },
-        )
+                    if (typedText) {
+                        completionOpen =
+                            updated.text.length > value.text.length &&
+                                request != null &&
+                                shouldAutoOpenCompletion(request, typed = true)
+                    } else if (
+                        updated.selection != value.selection &&
+                            updated.selection.collapsed &&
+                            request != null &&
+                            shouldAutoOpenCompletion(request, typed = false)
+                    ) {
+                        // Caret moves may open the popup but never force it closed.
+                        completionOpen = true
+                    }
+                },
+                enabled = enabled,
+                modifier =
+                    Modifier.fillMaxWidth()
+                        .defaultMinSize(minHeight = editorMinHeight)
+                        .padding(EditorPadding)
+                        .onFocusChanged { if (!it.isFocused) completionOpen = false }
+                        .onPreviewKeyEvent { event ->
+                            if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                            val shortcut = event.isCtrlPressed || event.isMetaPressed
+                            when {
+                                shortcut && event.key == Key.Enter -> {
+                                    completionOpen = false
+                                    onRun()
+                                    true
+                                }
+                                shortcut && event.key == Key.Spacebar -> {
+                                    completionOpen = true
+                                    true
+                                }
+                                popupVisible && event.key == Key.DirectionDown -> {
+                                    selectedIndex =
+                                        (selectedIndex + 1).coerceAtMost(items.lastIndex)
+                                    true
+                                }
+                                popupVisible && event.key == Key.DirectionUp -> {
+                                    selectedIndex = (selectedIndex - 1).coerceAtLeast(0)
+                                    true
+                                }
+                                popupVisible && event.key == Key.Tab -> {
+                                    items.getOrNull(selectedIndex)?.let(::applyCompletion)
+                                    true
+                                }
+                                popupVisible && event.key == Key.Enter -> {
+                                    val selected = items.getOrNull(selectedIndex)
+                                    if (
+                                        selected != null &&
+                                            completion != null &&
+                                            isExactCompletionMatch(value.text, completion, selected)
+                                    ) {
+                                        completionOpen = false
+                                        false
+                                    } else {
+                                        selected?.let(::applyCompletion)
+                                        true
+                                    }
+                                }
+                                popupVisible && event.key == Key.Escape -> {
+                                    completionOpen = false
+                                    true
+                                }
+                                else -> false
+                            }
+                        },
+                textStyle = DataMono.copy(color = MaterialTheme.colorScheme.onSurface),
+                cursorBrush = SolidColor(SafeDbTheme.colors.actionPrimary),
+                visualTransformation =
+                    dialect?.let { SqlSyntaxTransformation(it, scheme, backslashEscapes) }
+                        ?: VisualTransformationNone,
+                onTextLayout = { layoutResult = it },
+                decorationBox = { inner ->
+                    Box {
+                        if (value.text.isEmpty()) {
+                            Text(
+                                "SELECT … FROM table WHERE …   (Ctrl/Cmd+Enter runs, Ctrl/Cmd+Space completes)",
+                                style = DataMono,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        inner()
+                    }
+                },
+            )
+        }
 
         if (popupVisible) {
             val caretRect =
@@ -219,16 +238,22 @@ internal fun SqlEditor(
                     ?.takeIf { it.layoutInput.text.text == value.text }
                     ?.getCursorRect(value.selection.start.coerceIn(0, value.text.length))
             val paddingPx = with(density) { EditorPadding.roundToPx() }
+            val maxPopupY = editorHeightPx.coerceAtLeast(paddingPx)
+            val popupY =
+                (paddingPx + (caretRect?.bottom?.toInt() ?: 0) - scrollState.value + 4).coerceIn(
+                    paddingPx,
+                    maxPopupY,
+                )
             val offset =
                 IntOffset(
                     x = paddingPx + (caretRect?.left?.toInt() ?: 0),
-                    y = paddingPx + (caretRect?.bottom?.toInt() ?: 0) + 4,
+                    y = popupY,
                 )
             Popup(
                 offset = offset,
                 onDismissRequest = { completionOpen = false },
                 // Keep outside clicks live so toolbar actions (e.g. Run) fire on first click;
-                // dismissal is handled by onFocusChanged and Escape.
+                // dismissal is handled by onFocusChanged, outside press signal, and Escape.
                 properties = PopupProperties(focusable = false, dismissOnClickOutside = false),
             ) {
                 CompletionList(

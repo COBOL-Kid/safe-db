@@ -37,13 +37,15 @@ private fun normalizeSchema(raw: String): String {
     return raw.trim().lowercase()
 }
 
+private val DEFAULT_CONNECTION_KNOWN_FLAGS = setOf("--default-schema")
+
 private fun parseDefaultConnection(args: Array<String>): McpCommand.SettingsDefaultConnection {
     if (args.size < 3 || args[2].startsWith("-")) throw McpCliUsageException()
     var defaultSchema: String? = null
     var index = 3
     val flags = args.toList()
     while (index < args.size) {
-        val (nameAndValue, consumed) = splitFlag(flags, index)
+        val (nameAndValue, consumed) = splitFlag(flags, index, DEFAULT_CONNECTION_KNOWN_FLAGS)
         val (flag, value) = nameAndValue
         when (flag) {
             "--default-schema" -> defaultSchema = value

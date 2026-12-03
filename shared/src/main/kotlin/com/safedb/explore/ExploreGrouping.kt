@@ -13,6 +13,7 @@ internal data class ExploreBucket(
     val label: String,
     val sortKey: String,
     val ordinal: Double?,
+    val sortNumber: ResultNumber? = null,
 )
 
 // Bucket keys reach persisted collapse paths, and the two engines padded ISO weeks differently.
@@ -26,20 +27,22 @@ internal fun groupingBucket(
     grouping: PivotGrouping,
     label: String,
     weekKeyStyle: WeekKeyStyle,
+    numericText: Boolean = false,
     onWarning: (String) -> Unit,
 ): ExploreBucket =
     when (grouping) {
-        PivotGrouping.Exact -> exactBucket(cell)
+        PivotGrouping.Exact -> exactBucket(cell, numericText)
         is PivotGrouping.Date -> dateBucket(cell, grouping.unit, label, weekKeyStyle, onWarning)
-        is PivotGrouping.NumberBin -> numberBucket(cell, grouping, label, onWarning)
+        is PivotGrouping.NumberBin -> numberBucket(cell, grouping, label, numericText, onWarning)
     }
 
-private fun exactBucket(cell: ResultCell): ExploreBucket =
+private fun exactBucket(cell: ResultCell, numericText: Boolean = false): ExploreBucket =
     ExploreBucket(
         key = pivotCellKey(cell),
         label = cellText(cell),
         sortKey = cellText(cell),
         ordinal = resultCellDecimal(cell)?.toDouble(),
+        sortNumber = ResultNumber.fromCell(cell, numericText),
     )
 
 private fun dateBucket(
@@ -107,14 +110,15 @@ private fun numberBucket(
     cell: ResultCell,
     grouping: PivotGrouping.NumberBin,
     label: String,
+    numericText: Boolean = false,
     onWarning: (String) -> Unit,
 ): ExploreBucket {
     val value = resultCellDecimal(cell)
-    val size = grouping.size.toBigDecimalOrNull()
-    val start = grouping.start?.toBigDecimalOrNull() ?: BigDecimal.ZERO
+    val size = grouping.size.trim().toBigDecimalOrNull()
+    val start = grouping.start?.trim()?.toBigDecimalOrNull() ?: BigDecimal.ZERO
     if (value == null || size == null || size <= BigDecimal.ZERO) {
         onWarning("$label needs a positive numeric bin size and numeric values")
-        return exactBucket(cell)
+        return exactBucket(cell, numericText)
     }
     val index = value.subtract(start).divide(size, 0, RoundingMode.FLOOR)
     val lower = start.add(index.multiply(size)).stripTrailingZeros()
@@ -124,5 +128,28 @@ private fun numberBucket(
         label = "${lower.toPlainString()} – ${upper.toPlainString()}",
         sortKey = lower.toPlainString().padStart(32, '0'),
         ordinal = lower.toDouble(),
+        sortNumber = ResultNumber.finite(lower),
     )
 }
+
+internal fun compareExploreBuckets(
+    left: ExploreBucket?,
+    right: ExploreBucket?,
+    ignoreCase: Boolean = false,
+): Int {
+    val leftTier = bucketTier(left)
+    val rightTier = bucketTier(right)
+    if (leftTier != rightTier) return leftTier.compareTo(rightTier)
+    return when (leftTier) {
+        0 -> 0
+        1 -> compareValues(left!!.sortNumber, right!!.sortNumber)
+        else -> left?.sortKey.orEmpty().compareTo(right?.sortKey.orEmpty(), ignoreCase = ignoreCase)
+    }
+}
+
+private fun bucketTier(bucket: ExploreBucket?): Int =
+    when {
+        bucket == null || bucket.key == "<null>" -> 0
+        bucket.sortNumber != null -> 1
+        else -> 2
+    }

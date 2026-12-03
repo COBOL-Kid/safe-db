@@ -3,6 +3,7 @@ package com.safedb.ui
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.ImageComposeScene
 import androidx.compose.ui.InternalComposeUiApi
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEvent
 import androidx.compose.ui.input.key.KeyEventType
@@ -130,6 +131,57 @@ class SettingsQueryTimeoutTest {
             scene.requireExact("Version ${loadAppVersion()}")
         }
     }
+
+    @Test
+    fun clickingCloseWithInvalidFocusedTimeoutKeepsDialogOpenAndShowsError() {
+        val viewModel = settingsViewModel()
+        var closedCount = 0
+        withSettingsPanel(viewModel, width = 850, height = 555, onClose = { closedCount += 1 }) {
+            scene ->
+            scene.focusAndSetTimeout("999")
+            scene.click(scene.requireExact("Close").boundsInRoot.center)
+            scene.settle()
+            scene.settle()
+
+            assertEquals(0, closedCount)
+            scene.assertTimeoutErrorVisible("999")
+            assertEquals(10, viewModel.settings.value.queryTimeoutSeconds)
+        }
+    }
+
+    @Test
+    fun dismissRequestWithInvalidFocusedTimeoutKeepsDialogOpenAndShowsError() {
+        val viewModel = settingsViewModel()
+        var closedCount = 0
+        withSettingsPanel(viewModel, width = 850, height = 555, onClose = { closedCount += 1 }) {
+            scene ->
+            scene.focusAndSetTimeout("0")
+            // Clicking outside the centered AlertDialog triggers onDismissRequest without blurring.
+            scene.click(Offset(5f, 5f))
+            scene.settle()
+            scene.settle()
+
+            assertEquals(0, closedCount)
+            scene.assertTimeoutErrorVisible("0")
+            assertEquals(10, viewModel.settings.value.queryTimeoutSeconds)
+        }
+    }
+
+    @Test
+    fun clickingCloseWithValidFocusedTimeoutCommitsBeforeClosing() {
+        val viewModel = settingsViewModel()
+        var closedCount = 0
+        withSettingsPanel(viewModel, width = 850, height = 555, onClose = { closedCount += 1 }) {
+            scene ->
+            scene.focusAndSetTimeout("45")
+            scene.click(scene.requireExact("Close").boundsInRoot.center)
+            scene.settle()
+            scene.settle()
+
+            assertEquals(1, closedCount)
+            assertEquals(45, viewModel.settings.value.queryTimeoutSeconds)
+        }
+    }
 }
 
 private fun settingsViewModel() =
@@ -139,6 +191,7 @@ private fun withSettingsPanel(
     viewModel: SettingsViewModel,
     width: Int,
     height: Int,
+    onClose: () -> Unit = {},
     body: (ImageComposeScene) -> Unit,
 ) {
     withComposeScene(
@@ -152,7 +205,7 @@ private fun withSettingsPanel(
                     connections = emptyList(),
                     onDefaultLocationChanged = { _, _ -> },
                     onDefaultLocationCleared = {},
-                    onClose = {},
+                    onClose = onClose,
                 )
             }
         },
