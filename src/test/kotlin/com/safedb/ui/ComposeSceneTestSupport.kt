@@ -14,10 +14,28 @@ import androidx.compose.ui.use
 import com.safedb.model.FilterGroup
 import com.safedb.model.QuerySpec
 import com.safedb.model.TableRef
+import javax.swing.SwingUtilities
 import kotlin.math.abs
 import kotlin.test.assertTrue
 
 private const val SETTLE_FRAME_NANOS = 50_000_000L
+
+/**
+ * Runs [block] on the AWT event thread.
+ *
+ * [ImageComposeScene] does not support concurrent use off the main UI thread. Compose desktop posts
+ * RectManager bookkeeping there (CMP-7153); driving the scene from the JUnit thread races that
+ * dispatch and can throw `IllegalArgumentException: LayoutNode N not found in RectList` from
+ * `close()`.
+ */
+internal fun <T> onUiThread(block: () -> T): T {
+    if (SwingUtilities.isEventDispatchThread()) {
+        return block()
+    }
+    var result: Result<T>? = null
+    SwingUtilities.invokeAndWait { result = runCatching(block) }
+    return checkNotNull(result).getOrThrow()
+}
 
 @OptIn(ExperimentalComposeUiApi::class)
 internal fun withComposeScene(
@@ -26,11 +44,13 @@ internal fun withComposeScene(
     content: @Composable () -> Unit,
     body: (ImageComposeScene) -> Unit,
 ) {
-    ImageComposeScene(width = width, height = height, density = Density(1f), content = content)
-        .use { scene ->
-            scene.render(0L)
-            body(scene)
-        }
+    onUiThread {
+        ImageComposeScene(width = width, height = height, density = Density(1f), content = content)
+            .use { scene ->
+                scene.render(0L)
+                body(scene)
+            }
+    }
 }
 
 internal fun sampleQuerySpec() =
