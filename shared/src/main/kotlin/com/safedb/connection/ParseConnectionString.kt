@@ -970,13 +970,15 @@ fun formatConnectionString(def: com.safedb.model.ConnectionDef): String {
                     TransportSecurityMode.Disabled ->
                         listOf("encrypt=false", "trustServerCertificate=true")
                 }
-            val extra =
-                def.driverProperties.map { "${it.name}=${encodeSqlServerPropertyValue(it.value)}" }
-            (listOf(
-                    "jdbc:sqlserver://$authority",
-                    "databaseName=${encodeSqlServerPropertyValue(def.database)}",
-                    "user=${encodeSqlServerPropertyValue(def.username)}",
-                ) + security + extra)
+            buildList {
+                    add("jdbc:sqlserver://$authority")
+                    add("databaseName=${encodeSqlServerPropertyValue(def.database)}")
+                    add("user=${encodeSqlServerPropertyValue(def.username)}")
+                    addAll(security)
+                    for ((name, value) in def.driverProperties) {
+                        add("$name=${encodeSqlServerPropertyValue(value)}")
+                    }
+                }
                 .joinToString(";")
         }
         Dialect.Oracle -> {

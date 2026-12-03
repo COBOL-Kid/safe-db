@@ -163,10 +163,9 @@ private fun QueryTimeoutSection(
                     },
                 ),
         )
-        val errorMessage = timeoutError
-        if (errorMessage != null) {
+        if (timeoutError != null) {
             Text(
-                errorMessage,
+                timeoutError,
                 color = MaterialTheme.colorScheme.error,
                 style = MaterialTheme.typography.labelSmall,
                 modifier =

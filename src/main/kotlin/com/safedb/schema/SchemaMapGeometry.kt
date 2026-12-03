@@ -189,7 +189,11 @@ private fun recordVerticalLanes(
     geometry: SchemaMapRelationshipGeometry,
     occupied: MutableList<SchemaMapVerticalLane>,
 ) {
-    val points = listOf(geometry.source) + geometry.bends + geometry.target
+    val points = buildList {
+        add(geometry.source)
+        addAll(geometry.bends)
+        add(geometry.target)
+    }
     points.zipWithNext().forEach { (start, end) ->
         if (start.x == end.x && start.y != end.y) {
             occupied += SchemaMapVerticalLane(start.x, minOf(start.y, end.y), maxOf(start.y, end.y))

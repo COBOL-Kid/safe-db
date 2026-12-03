@@ -429,7 +429,7 @@ private class PivotEngine(private val sample: QueryResult, private val config: E
             when (val target = sort?.target) {
                 is ExploreSortTarget.Dimension ->
                     if (target.column == dimension.column) {
-                        Comparator<AxisNode> { left, right ->
+                        Comparator { left, right ->
                             compareExploreBuckets(left.bucket, right.bucket, ignoreCase = false)
                         }
                     } else {

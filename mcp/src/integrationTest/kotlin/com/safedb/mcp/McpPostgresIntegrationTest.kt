@@ -11,7 +11,9 @@ import kotlin.test.assertEquals
 import kotlin.test.assertNotEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
@@ -24,7 +26,10 @@ class McpPostgresIntegrationTest {
     @Test
     fun postgresToolsUseSavedConnectionAndKeepCredentialsPrivate() = runBlocking {
         IntegrationAssumptions.assumePostgresAvailable()
-        val dataDir = Files.createTempDirectory("safedb-mcp-postgres-integration")
+        val dataDir =
+            withContext(Dispatchers.IO) {
+                Files.createTempDirectory("safedb-mcp-postgres-integration")
+            }
         val resultsDir = dataDir.resolve("results")
         val connection =
             IntegrationAssumptions.postgresConnectionDef(
@@ -152,7 +157,8 @@ class McpPostgresIntegrationTest {
     @Test
     fun postgresRunQueryKeepsLargeLimitsAndReadsTemporalValuesAsText() = runBlocking {
         IntegrationAssumptions.assumePostgresAvailable()
-        val dataDir = Files.createTempDirectory("safedb-mcp-postgres-limits")
+        val dataDir =
+            withContext(Dispatchers.IO) { Files.createTempDirectory("safedb-mcp-postgres-limits") }
         val connection =
             IntegrationAssumptions.postgresConnectionDef(
                 id = "mcp-integration-postgres-limits",
