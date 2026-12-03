@@ -148,6 +148,11 @@ class AppViewModel(
         _queryRestoreError.value = null
     }
 
+    internal fun cancelPendingQueryRestore() {
+        restoreGeneration++
+        _queryRestoreError.value = null
+    }
+
     private fun formatQueryRestoreError(connectionId: String, error: Exception): String {
         if (error is ConnectionNotFoundException) {
             return "Could not restore query: the saved connection no longer exists."
@@ -332,16 +337,21 @@ class AppViewModel(
         onSelectConnection: (SchemaSelectionIntent) -> Unit,
         onRestored: () -> Unit = {},
     ) {
-        val selection =
-            recipe.querySpec?.let(::resolveQuerySchemaSelection)
-                ?: resolveConnectionSchemaSelection(connection.id, settings.settings.value)
-        onSelectConnection(selection)
-        closeExplore()
-        runRecipe(connection, recipe) {
-            // Builder reads VM confirmation after navigate.
-            if (recipe.querySpec != null) {
+        val spec = recipe.querySpec
+        if (spec != null) {
+            val selection = resolveQuerySchemaSelection(spec)
+            // Defer switching active connection and closing Explore until schema/query restore
+            // succeeds so a failed restore keeps the current workspace intact.
+            runRecipe(connection, recipe) {
+                onSelectConnection(selection)
+                closeExplore()
                 onRestored()
             }
+        } else {
+            onSelectConnection(
+                resolveConnectionSchemaSelection(connection.id, settings.settings.value),
+            )
+            closeExplore()
         }
     }
 

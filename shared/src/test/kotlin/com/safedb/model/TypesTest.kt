@@ -220,7 +220,18 @@ class TypesTest {
             assertTrue(base.copy(host = "::1").validate().isSuccess, "$dialect ::1")
             assertTrue(base.copy(host = "db-1.example.com").validate().isSuccess, "$dialect host")
 
-            for (badHost in listOf("db\nexample.com", "db\u0000", "db example.com", "localhost ")) {
+            for (badHost in
+                listOf(
+                    "db\nexample.com",
+                    "db\u0000",
+                    "db example.com",
+                    "localhost ",
+                    "127.0.0.1:1521",
+                    ":",
+                    "[::1",
+                    "::1]",
+                    "[db.example.com]",
+                )) {
                 assertTrue(
                     base.copy(host = badHost).validate().isFailure,
                     "$dialect badHost=$badHost",
@@ -265,6 +276,10 @@ class TypesTest {
                 .copy(dialect = Dialect.Db2, port = 50000, database = "app:extra=1")
                 .validate()
                 .isFailure,
+        )
+        assertEquals(
+            sampleConnection().copy(host = "::1").credentialFingerprint(),
+            sampleConnection().copy(host = "[::1]").credentialFingerprint(),
         )
     }
 }

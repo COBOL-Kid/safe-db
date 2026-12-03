@@ -38,7 +38,7 @@ import com.safedb.explore.PivotShowAs
 import com.safedb.explore.ShowAsMode
 import com.safedb.explore.ValueFilterOp
 import com.safedb.explore.evaluatePivotFormula
-import com.safedb.explore.formulaReferences
+import com.safedb.explore.validatePivotMeasureFormula
 import com.safedb.model.ColumnCategory
 import com.safedb.ui.components.PrimaryButton
 import com.safedb.ui.components.SecondaryButton
@@ -207,42 +207,6 @@ internal fun DimensionSettingsDialog(
         },
         dismissButton = { SecondaryButton(onClick = onDismiss) { Text("Cancel") } },
     )
-}
-
-internal fun validatePivotMeasureFormula(
-    measureAlias: String,
-    formula: String,
-    measures: List<PivotMeasure>,
-): String? {
-    if (formula.isBlank()) return "Formula cannot be blank"
-    val allAliases =
-        measures.associate { it.alias to BigDecimal.ONE } + (measureAlias to BigDecimal.ONE)
-    evaluatePivotFormula(formula, allAliases).error?.let {
-        return it
-    }
-    val references = formulaReferences(formula)
-    if (measureAlias in references) {
-        return "Formula cannot reference [$measureAlias]"
-    }
-    val formulaByAlias = measures.associate { it.alias to it.formula }
-    fun dependsOnTarget(start: String): Boolean {
-        val visited = mutableSetOf<String>()
-        val stack = ArrayDeque<String>()
-        stack.addLast(start)
-        while (stack.isNotEmpty()) {
-            val current = stack.removeLast()
-            if (current == measureAlias) return true
-            if (!visited.add(current)) continue
-            val expr = formulaByAlias[current] ?: continue
-            formulaReferences(expr).forEach(stack::addLast)
-        }
-        return false
-    }
-    val cyclicRef = references.firstOrNull(::dependsOnTarget)
-    if (cyclicRef != null) {
-        return "Formula creates a circular reference via [$cyclicRef]"
-    }
-    return null
 }
 
 internal fun nextMeasureLabelOnFunctionChange(
@@ -814,10 +778,11 @@ internal data class FilterDraft(
                 FilterEditorKind.Label -> text.isNotBlank()
                 FilterEditorKind.Value ->
                     measureAlias.isNotBlank() &&
-                        text.toBigDecimalOrNull() != null &&
+                        text.trim().toBigDecimalOrNull() != null &&
                         (valueOp != ValueFilterOp.Between ||
-                            secondText.toBigDecimalOrNull() != null)
-                FilterEditorKind.TopN -> measureAlias.isNotBlank() && (count.toIntOrNull() ?: 0) > 0
+                            secondText.trim().toBigDecimalOrNull() != null)
+                FilterEditorKind.TopN ->
+                    measureAlias.isNotBlank() && (count.trim().toIntOrNull() ?: 0) > 0
             }
 
     fun toFilter(): PivotFilter =
@@ -849,7 +814,7 @@ internal data class FilterDraft(
                     measureAlias,
                     if (valueOp == ValueFilterOp.Bottom) ValueFilterOp.Bottom
                     else ValueFilterOp.Top,
-                    count = count.toIntOrNull()?.coerceAtLeast(1) ?: 10,
+                    count = count.trim().toIntOrNull()?.coerceAtLeast(1) ?: 10,
                 )
         }
 

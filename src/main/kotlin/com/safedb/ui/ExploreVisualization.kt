@@ -56,6 +56,8 @@ import com.safedb.explore.VisualizationConfig
 import com.safedb.explore.VisualizationField
 import com.safedb.explore.VisualizationMeasure
 import com.safedb.explore.VisualizationTemplateBuildResult
+import com.safedb.explore.normalizeMeasureAxes
+import com.safedb.explore.removeVisualizationMeasure
 import com.safedb.explore.suggestedVisualizationTemplates
 import com.safedb.explore.visualizationTemplates
 import com.safedb.model.ColumnCategory
@@ -259,11 +261,7 @@ internal fun VisualizationConfigPanel(
                                 )
                             },
                             onRemove = {
-                                onConfigChange(
-                                    config.copy(
-                                        values = normalizeMeasureAxes(config.values - value),
-                                    ),
-                                )
+                                onConfigChange(removeVisualizationMeasure(config, value))
                             },
                         )
                     }

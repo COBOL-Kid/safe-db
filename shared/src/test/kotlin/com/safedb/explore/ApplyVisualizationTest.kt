@@ -1259,6 +1259,88 @@ class ApplyVisualizationTest {
         )
     }
 
+    @Test
+    fun barCategorySortUsesExploreBucketOrderAndSkipsNonFiniteOverflowMarks() {
+        val sample =
+            QueryResult(
+                columns =
+                    listOf(
+                        ResultColumn("dt", "date"),
+                        ResultColumn("bin_x", "decimal"),
+                        ResultColumn("amount", "decimal"),
+                    ),
+                rows =
+                    listOf(
+                        listOf(
+                            ResultCell.text("2026-04-01"),
+                            ResultCell.text("105"),
+                            ResultCell.IntegerCell(10),
+                        ),
+                        listOf(
+                            ResultCell.text("2026-02-01"),
+                            ResultCell.text("25"),
+                            ResultCell.IntegerCell(20),
+                        ),
+                        listOf(
+                            ResultCell.text("2026-01-01"),
+                            ResultCell.text("5"),
+                            ResultCell.IntegerCell(30),
+                        ),
+                    ),
+                rowCount = 3,
+                truncated = false,
+                warnings = emptyList(),
+            )
+        val monthBar =
+            applyVisualization(
+                sample,
+                VisualizationConfig(
+                    chartType = ChartType.Bar,
+                    x =
+                        VisualizationField(
+                            "dt",
+                            grouping = PivotGrouping.Date(DateGroupUnit.Month),
+                        ),
+                    values = listOf(VisualizationMeasure.countRows()),
+                    sort = VisualizationSort(VisualizationSortTarget.Category, SortDir.Asc),
+                ),
+            )
+        assertEquals(listOf("Jan 2026", "Feb 2026", "Apr 2026"), monthBar.categories)
+
+        val binBar =
+            applyVisualization(
+                sample,
+                VisualizationConfig(
+                    chartType = ChartType.Bar,
+                    x = VisualizationField("bin_x", grouping = PivotGrouping.NumberBin("10")),
+                    values = listOf(VisualizationMeasure.countRows()),
+                    sort = VisualizationSort(VisualizationSortTarget.Category, SortDir.Asc),
+                ),
+            )
+        assertEquals(listOf("0 – 10", "20 – 30", "100 – 110"), binBar.categories)
+
+        val hugeSample =
+            QueryResult(
+                columns = listOf(ResultColumn("x", "decimal"), ResultColumn("y", "decimal")),
+                rows = listOf(listOf(ResultCell.IntegerCell(1), ResultCell.text("1e309"))),
+                rowCount = 1,
+                truncated = false,
+                warnings = emptyList(),
+            )
+        val overflowed =
+            applyVisualization(
+                hugeSample,
+                VisualizationConfig(
+                    chartType = ChartType.Scatter,
+                    x = VisualizationField("x"),
+                    values =
+                        listOf(VisualizationMeasure("y", MeasureFn.Sum, "y", aggregate = false)),
+                ),
+            )
+        assertTrue(overflowed.marks.isEmpty())
+        assertTrue(overflowed.warnings.any { it.contains("non-finite") })
+    }
+
     private fun sample() =
         QueryResult(
             columns =

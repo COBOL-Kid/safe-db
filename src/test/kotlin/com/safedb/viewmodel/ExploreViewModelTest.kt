@@ -1104,6 +1104,45 @@ class ExploreViewModelTest {
         }
     }
 
+    @Test
+    fun applyRecipeCancelsInFlightPreviewTaskSoStaleComputationDoesNotOverwriteRecipePreview() =
+        runTest {
+            val dispatcher = StandardTestDispatcher(testScheduler)
+            val rows = FailingRows(sampleResult().rows)
+            val sample = sampleResult().copy(rows = rows)
+            val viewModel =
+                ExploreViewModel(
+                    createExploreSession(connection(), sampleSpec(), sample),
+                    computationScope = this,
+                    computeDispatcher = dispatcher,
+                )
+
+            // Initial Pivot preview is loading asynchronously; applyRecipe must cancel it so
+            // it never runs or overwrites preview state after switching to Worksheet.
+            assertTrue(viewModel.isLoading(ExploreMode.Pivot))
+
+            val recipe =
+                ExploreRecipe(
+                    id = "r-ws",
+                    name = "Worksheet recipe",
+                    createdAt = "1",
+                    updatedAt = "1",
+                    defaultMode = ExploreMode.Worksheet,
+                    worksheet = WorksheetConfig(groups = listOf(WorksheetGroup("g", "t0__status"))),
+                )
+            viewModel.applyRecipe(recipe)
+            assertFalse(viewModel.isLoading(ExploreMode.Pivot))
+            assertTrue(viewModel.isLoading(ExploreMode.Worksheet))
+
+            advanceUntilIdle()
+
+            assertNull(viewModel.previewError(ExploreMode.Pivot))
+            assertTrue(viewModel.preview.result.columns.isEmpty())
+            assertEquals("r-ws", viewModel.appliedRecipeId)
+            assertFalse(viewModel.isLoading(ExploreMode.Worksheet))
+            assertTrue(viewModel.worksheetPreview.rows.isNotEmpty())
+        }
+
     private fun ExploreViewModel.reconfigure(mode: ExploreMode) {
         when (mode) {
             ExploreMode.Pivot -> updateConfig { it.copy(nullBucketLabel = "(none)") }

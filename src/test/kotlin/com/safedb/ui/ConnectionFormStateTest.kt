@@ -13,6 +13,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNotEquals
+import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
@@ -242,6 +243,16 @@ class ConnectionFormStateTest {
         state.enablePasswordChange()
         assertNull(state.validateForm())
         assertEquals("", state.passwordForOperation())
+    }
+
+    @Test
+    fun validateFormDelegatesHostAndDatabaseValidationBeforePasswordPrompt() {
+        val state = ConnectionFormState(sampleConnection())
+        state.handleHostInput("127.0.0.1:5432")
+
+        val error = state.validateForm()
+        assertNotNull(error)
+        assertFalse(error.contains("password"))
     }
 
     @Test

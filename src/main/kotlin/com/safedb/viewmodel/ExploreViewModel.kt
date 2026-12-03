@@ -266,6 +266,9 @@ class ExploreViewModel(
     }
 
     private fun applyRecipe(recipe: ExploreRecipe, debounceMs: Long) {
+        previewTasks.values.forEach { it.cancel() }
+        loadingModes = emptySet()
+        previewErrors = emptyMap()
         val worksheetWasReplaced =
             recipe.worksheet?.let { replacement -> replacement != workspace.worksheet } == true
         val visualizationWasReplaced =

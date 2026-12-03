@@ -87,6 +87,7 @@ internal fun AppShellContent(
     var defaultLocationCancelSignal by remember { mutableStateOf(0) }
 
     fun switchConnection(target: ConnectionDef, thenNavigate: AppRoute? = null) {
+        viewModel.cancelPendingQueryRestore()
         viewModel.query.clear()
         viewModel.dismissRecipeApplyNotice()
         pendingConnectionSwitch = null
@@ -119,7 +120,7 @@ internal fun AppShellContent(
     fun restoreQuery(connectionId: String, spec: QuerySpec) {
         val restoredSelection = resolveQuerySchemaSelection(spec)
         viewModel.restoreQueryForConnection(connectionId, spec, restoredSelection) { restored ->
-            if (restored) {
+            if (restored && viewModel.connections.connections.value.any { it.id == connectionId }) {
                 appState.setActiveConnection(connectionId, restoredSelection)
                 appState.navigate(AppRoute.Builder)
             }
@@ -259,11 +260,13 @@ internal fun AppShellContent(
                         onApplyRecipe = { recipe, targetConnection ->
                             val querySpec = recipe.querySpec
                             if (querySpec != null) {
-                                appState.setActiveConnection(
-                                    targetConnection.id,
-                                    resolveQuerySchemaSelection(querySpec),
-                                )
-                                viewModel.runRecipe(targetConnection, recipe)
+                                val resolvedSelection = resolveQuerySchemaSelection(querySpec)
+                                viewModel.runRecipe(targetConnection, recipe) {
+                                    appState.setActiveConnection(
+                                        targetConnection.id,
+                                        resolvedSelection,
+                                    )
+                                }
                             } else {
                                 val sample = viewModel.query.currentSample(targetConnection.id)
                                 if (sample != null) {
@@ -273,6 +276,8 @@ internal fun AppShellContent(
                         },
                         recipeApplyNotice = recipeApplyNotice,
                         onDismissRecipeApplyNotice = viewModel::dismissRecipeApplyNotice,
+                        queryRestoreError = queryRestoreError,
+                        onDismissQueryRestoreError = viewModel::dismissQueryRestoreError,
                     )
                 AppRoute.Sql ->
                     SqlScreen(
@@ -333,6 +338,7 @@ internal fun handleConnectionDeleted(
     viewModel: AppViewModel,
     id: String,
 ) {
+    viewModel.cancelPendingQueryRestore()
     if (appState.clearActiveConnectionIf(id)) {
         viewModel.query.clear()
         viewModel.dismissRecipeApplyNotice()
@@ -346,6 +352,7 @@ internal fun handleConnectionChanged(
     viewModel: AppViewModel,
     id: String,
 ) {
+    viewModel.cancelPendingQueryRestore()
     if (appState.clearActiveConnectionIf(id)) {
         viewModel.query.clear()
         viewModel.dismissRecipeApplyNotice()

@@ -118,6 +118,34 @@ class HtmlReportWriterTest {
     }
 
     @Test
+    fun multiLevelPivotWithDisabledSubtotalsSynthesizesOuterGroupRowsAndKeepsDrillOnLeaves() {
+        val session = session()
+        val preview =
+            applyExplore(
+                session.sample,
+                pivotConfig()
+                    .copy(
+                        rowDimensions =
+                            listOf(
+                                PivotDimension("t0__status"),
+                                PivotDimension("t0__id"),
+                            ),
+                        showSubtotals = false,
+                        showColumnTotals = false,
+                    ),
+            )
+
+        val pivot = assertNotNull(buildPivotReport(session, preview).pivot)
+
+        val groupRows = pivot.rows.filter { it.kind == "group" }
+        assertEquals(listOf("pending", "shipped"), groupRows.map { it.label })
+        assertTrue(groupRows.all { it.depth == 0 })
+        val leaves = pivot.rows.filter { it.kind == "leaf" }
+        assertEquals(listOf("1", "2", "3"), leaves.map { it.label })
+        assertTrue(leaves.all { it.depth == 1 && it.cells.any { cell -> cell.d != null } })
+    }
+
+    @Test
     fun pivotReportFallsBackToPlainTableOnLayoutMismatch() {
         val session = session()
         val preview = applyExplore(session.sample, pivotConfig())

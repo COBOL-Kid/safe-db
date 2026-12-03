@@ -989,8 +989,15 @@ class QueryViewModelStateTest {
     @Test
     fun removesJoinByExactOrReversedMatch() {
         val viewModel = QueryViewModel(NoOpService(), TestScope(StandardTestDispatcher()))
+        listOf("orders", "customers", "items", "products").forEach { name ->
+            viewModel.addTable(TableInfo("public", name, emptyList(), emptyList()))
+        }
         val customerJoin = JoinSpec("t0", "customer_id", "t1", "id")
         val productJoin = JoinSpec("t2", "product_id", "t3", "id")
+
+        viewModel.addJoin(JoinSpec("t0", "customer_id", "t_missing", "id"))
+        viewModel.addJoin(JoinSpec("t_missing", "customer_id", "t1", "id"))
+        assertTrue(viewModel.joins.isEmpty())
 
         viewModel.addJoin(customerJoin)
         viewModel.addJoin(productJoin)

@@ -112,8 +112,9 @@ internal fun WorksheetCalculationEditor(
                     numericColumns.map { it.name }
                 }
             CalculationKind.Window ->
-                (numericColumns.map { it.name } +
-                        windowSourceCalculationOptions(config.calculations, id))
+                ((if (grain == WorksheetGrain.DetailRows) numericColumns.map { it.name }
+                    else emptyList()) +
+                        windowSourceCalculationOptions(config.calculations, id, grain))
                     .distinct()
             CalculationKind.RowFormula,
             CalculationKind.GroupFormula -> emptyList()
@@ -337,6 +338,8 @@ internal fun WorksheetCalculationEditor(
             SecondaryButton(onClick = onCancel) { Text("Cancel") }
             PrimaryButton(
                 onClick = {
+                    val preservedNumberFormat =
+                        (existing?.numberFormat ?: PivotNumberFormat()).copy(kind = formatKind)
                     val calculation =
                         when (kind) {
                             CalculationKind.RowFormula ->
@@ -344,7 +347,7 @@ internal fun WorksheetCalculationEditor(
                                     id,
                                     label.trim(),
                                     formula.trim(),
-                                    numberFormat = PivotNumberFormat(kind = formatKind),
+                                    numberFormat = preservedNumberFormat,
                                 )
                             CalculationKind.GroupFormula ->
                                 WorksheetCalculation.GroupFormula(
@@ -352,7 +355,7 @@ internal fun WorksheetCalculationEditor(
                                     label.trim(),
                                     formula.trim(),
                                     groupColumn.ifBlank { null },
-                                    PivotNumberFormat(kind = formatKind),
+                                    preservedNumberFormat,
                                 )
                             CalculationKind.Aggregate ->
                                 WorksheetCalculation.Aggregate(
@@ -363,7 +366,7 @@ internal fun WorksheetCalculationEditor(
                                         aggregateFn == WorksheetAggregateFn.Count && it.isBlank()
                                     },
                                     groupColumn.ifBlank { null },
-                                    PivotNumberFormat(kind = formatKind),
+                                    preservedNumberFormat,
                                 )
                             CalculationKind.Window ->
                                 WorksheetCalculation.Window(
@@ -380,7 +383,7 @@ internal fun WorksheetCalculationEditor(
                                     restartColumns =
                                         windowRestartColumns(groupColumns, groupColumn, grain),
                                     offset = offset.toIntOrNull()?.coerceAtLeast(1) ?: 1,
-                                    numberFormat = PivotNumberFormat(kind = formatKind),
+                                    numberFormat = preservedNumberFormat,
                                 )
                         }
                     val requiredSort =
@@ -590,6 +593,7 @@ internal fun windowRestartColumns(
 internal fun windowSourceCalculationOptions(
     calculations: List<WorksheetCalculation>,
     editingId: String,
+    grain: WorksheetGrain? = null,
 ): List<String> {
     val dependents = mutableSetOf(editingId)
     val rowCalcs = calculations.filterIsInstance<WorksheetCalculation.RowFormula>()
@@ -634,8 +638,23 @@ internal fun windowSourceCalculationOptions(
             }
         }
     }
-    return calculations.filterNot { it.id in dependents }.map { it.id }
+    return calculations
+        .filter { calc ->
+            calc.id !in dependents && (grain == null || calc.matchesWindowGrain(grain))
+        }
+        .map { it.id }
 }
+
+private fun WorksheetCalculation.matchesWindowGrain(grain: WorksheetGrain): Boolean =
+    when (grain) {
+        WorksheetGrain.DetailRows ->
+            this is WorksheetCalculation.RowFormula ||
+                (this is WorksheetCalculation.Window && this.grain == WorksheetGrain.DetailRows)
+        WorksheetGrain.GroupRows ->
+            this is WorksheetCalculation.Aggregate ||
+                this is WorksheetCalculation.GroupFormula ||
+                (this is WorksheetCalculation.Window && this.grain == WorksheetGrain.GroupRows)
+    }
 
 internal fun formatWorksheetValue(value: ResultCell, format: PivotNumberFormat?): String =
     formatWorksheetCellNumber(value, format) ?: formatCell(value)

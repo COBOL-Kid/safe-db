@@ -306,6 +306,8 @@ class QueryViewModel(
     }
 
     override fun addJoin(join: JoinSpec) {
+        val aliases = canvasTables.mapTo(hashSetOf()) { it.alias }
+        if (join.leftAlias !in aliases || join.rightAlias !in aliases) return
         val exists = joins.any { it.matchesJoin(join) }
         if (!exists) {
             invalidateForEdit()

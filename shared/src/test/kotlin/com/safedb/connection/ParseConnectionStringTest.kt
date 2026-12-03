@@ -879,6 +879,16 @@ class ParseConnectionStringTest {
                             oracleWalletLocation = "/wallet",
                         ),
                 ),
+                ConnectionDef(
+                    id = "db2",
+                    name = "Db2",
+                    dialect = Dialect.Db2,
+                    host = "::1",
+                    port = 50000,
+                    database = "SAFEDB",
+                    username = "db2inst1",
+                    transportSecurity = TransportSecurity(TransportSecurityMode.Disabled),
+                ),
             )
         for (def in cases) {
             val formatted = formatConnectionString(def)
@@ -960,5 +970,81 @@ class ParseConnectionStringTest {
             parseConnectionString("sqlserver://u@localhost:1433/db?trustServerCertificate=false")
         assertEquals(TransportSecurityMode.VerifyIdentity, localUri.transportSecurity.mode)
         assertTrue(localUri.transportSecurityExplicit)
+
+        val strictKv = parseConnectionString("Server=localhost,1433;Database=db;Encrypt=strict")
+        assertEquals(TransportSecurityMode.VerifyIdentity, strictKv.transportSecurity.mode)
+        assertTrue(strictKv.transportSecurityExplicit)
+    }
+
+    @Test
+    fun roundTripsUnderscoreHostnamesAcrossUrlDialects() {
+        val cases =
+            listOf(
+                ConnectionDef(
+                    id = "pg",
+                    name = "PG",
+                    dialect = Dialect.Postgres,
+                    host = "db_1.example-prod",
+                    port = 5432,
+                    database = "app",
+                    username = "readonly",
+                    transportSecurity = TransportSecurity(TransportSecurityMode.VerifyIdentity),
+                ),
+                ConnectionDef(
+                    id = "my",
+                    name = "MySQL",
+                    dialect = Dialect.MySql,
+                    host = "mysql_primary",
+                    port = 3306,
+                    database = "app",
+                    username = "readonly",
+                    transportSecurity = TransportSecurity(TransportSecurityMode.Disabled),
+                ),
+                ConnectionDef(
+                    id = "ora",
+                    name = "Oracle",
+                    dialect = Dialect.Oracle,
+                    host = "db_1.example-prod",
+                    port = 1521,
+                    database = "ORCL",
+                    username = "readonly",
+                    transportSecurity = TransportSecurity(TransportSecurityMode.Disabled),
+                ),
+            )
+        for (def in cases) {
+            val formatted = formatConnectionString(def)
+            val parsed = parseConnectionString(formatted)
+            assertEquals(def.host, parsed.host, "${def.dialect}")
+            assertEquals(def.port, parsed.port, "${def.dialect}")
+            assertEquals(def.database, parsed.database, "${def.dialect}")
+            if (def.dialect != Dialect.Oracle) {
+                assertEquals(def.username, parsed.username, "${def.dialect}")
+            }
+        }
+        val withPass = parseConnectionString("postgresql://u:p@postgres_db:5433/app")
+        assertEquals("postgres_db", withPass.host)
+        assertEquals(5433, withPass.port)
+        assertEquals("u", withPass.username)
+        assertEquals("p", withPass.password)
+    }
+
+    @Test
+    fun sqlServerHandlesUnbracketedIpv6AndRejectsInvalidUnbracketedPort() {
+        val unbracketed =
+            parseConnectionString("Server=2001:db8::1;Database=db;User ID=u;Password=p")
+        assertEquals("2001:db8::1", unbracketed.host)
+        assertEquals(1433, unbracketed.port)
+
+        assertFailsWith<ConnectionStringParseError> {
+            parseConnectionString("Server=host,nope;Database=db;User ID=u;Password=p")
+        }
+        assertFailsWith<ConnectionStringParseError> {
+            parseConnectionString("jdbc:sqlserver://host:nope;databaseName=db;user=u;password=p")
+        }
+    }
+
+    @Test
+    fun decodeComponentIgnoresNonAsciiHexDigits() {
+        assertEquals("%\u0661\u0660", decodeComponent("%\u0661\u0660"))
     }
 }

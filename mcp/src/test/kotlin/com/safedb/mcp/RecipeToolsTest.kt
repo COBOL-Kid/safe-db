@@ -799,6 +799,74 @@ class RecipeToolsTest {
             assertEquals("7", row.string("calculation:dup"))
             assertEquals(2.0, row.getValue("calculation:dup_2").jsonPrimitive.double)
         }
+
+        val groupedService = exploreSampleService()
+        groupedService.exploreRecipes +=
+            sampleRecipe(
+                id = "grouped-worksheet",
+                defaultMode = ExploreMode.Worksheet,
+                pivot = null,
+                worksheet =
+                    WorksheetConfig(
+                        groups =
+                            listOf(com.safedb.explore.WorksheetGroup("g1", "region", "Region")),
+                        calculations =
+                            listOf(
+                                WorksheetCalculation.RowFormula(
+                                    id = "hidden_bad",
+                                    label = "Hidden Bad",
+                                    formula = "[amount] / 0",
+                                ),
+                                WorksheetCalculation.Aggregate(
+                                    id = "sum_amt",
+                                    label = "Sum",
+                                    fn = com.safedb.explore.WorksheetAggregateFn.Sum,
+                                    sourceColumn = "amount",
+                                ),
+                            ),
+                        columnLayout =
+                            listOf(
+                                WorksheetColumnLayout(
+                                    WorksheetValueRef.Column("region"),
+                                    visible = true,
+                                ),
+                                WorksheetColumnLayout(
+                                    WorksheetValueRef.Column("amount"),
+                                    visible = false,
+                                ),
+                                WorksheetColumnLayout(
+                                    WorksheetValueRef.Column("created"),
+                                    visible = false,
+                                ),
+                                WorksheetColumnLayout(
+                                    WorksheetValueRef.Calculation("hidden_bad"),
+                                    visible = false,
+                                ),
+                                WorksheetColumnLayout(
+                                    WorksheetValueRef.Calculation("sum_amt"),
+                                    visible = true,
+                                ),
+                            ),
+                    ),
+                requiredFields = emptyList(),
+            )
+        withTempMcpClient(groupedService) { client ->
+            val resultId = storeRecipeResult(client)
+            val grouped =
+                client.callJson(
+                    "apply_recipe",
+                    mapOf("result_id" to resultId, "recipe_id" to "grouped-worksheet"),
+                )
+            assertEquals(
+                listOf("group", "region", "calculation:sum_amt"),
+                grouped.getValue("columns").jsonArray.map { it.jsonObject.string("name") },
+            )
+            val warnings = grouped.getValue("warnings").jsonArray.map { it.jsonPrimitive.content }
+            assertTrue(warnings.none { it.contains("hidden_bad") })
+            val rows = grouped.getValue("rows").jsonArray.map { it.jsonObject }
+            assertTrue(rows.any { it["group"]?.jsonPrimitive?.content == "Region: east" })
+            assertTrue(rows.any { it["group"]?.jsonPrimitive?.content == "Grand total" })
+        }
     }
 }
 

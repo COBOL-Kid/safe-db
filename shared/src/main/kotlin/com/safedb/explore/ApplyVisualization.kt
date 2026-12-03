@@ -28,6 +28,7 @@ private class VisualizationPlanner(
     private val sampleIndex = SampleIndex(sample)
     private val types = sample.columns.associate { it.name to classifyColumn(it.dataType) }
     private val warnings = linkedSetOf<String>()
+    private val xBuckets = mutableMapOf<String, ExploreBucket>()
     private val seriesBuckets = mutableMapOf<String, ExploreBucket>()
     private val plainValues = mutableMapOf<String, String>()
     private val autoDecimalFormat by lazy { createGroupedAutoDecimalFormat() }
@@ -146,7 +147,7 @@ private class VisualizationPlanner(
         val effectiveDualAxis = config.usesSecondaryAxis(type)
         val groups = linkedMapOf<Pair<ExploreBucket, ExploreBucket>, MutableList<ChartRecord>>()
         records.forEach { record ->
-            val xBucket = bucket(record.cell(x.column), x)
+            val xBucket = xBucket(record.cell(x.column), x)
             val seriesBucket =
                 config.series?.let { seriesBucket(record.cell(it.column), it) }
                     ?: ExploreBucket("", "", "", ordinal = null)
@@ -157,6 +158,11 @@ private class VisualizationPlanner(
             val (xBucket, seriesBucket) = key
             config.values.forEach { measure ->
                 val value = aggregate(grouped, measure) ?: return@forEach
+                val yDouble = value.toDouble().takeIf(Double::isFinite)
+                if (yDouble == null) {
+                    warnings += "Skipped non-finite value for ${measure.label}"
+                    return@forEach
+                }
                 val seriesKey = if (config.series != null) seriesBucket.key else measure.alias
                 val seriesLabel = if (config.series != null) seriesBucket.label else measure.label
                 val id = "${xBucket.key}|$seriesKey|${measure.alias}"
@@ -166,8 +172,8 @@ private class VisualizationPlanner(
                         id = id,
                         xKey = xBucket.key,
                         xLabel = xBucket.label,
-                        xValue = xBucket.ordinal,
-                        y = value.toDouble(),
+                        xValue = xBucket.ordinal?.takeIf(Double::isFinite),
+                        y = yDouble,
                         formattedY = formatVisualizationNumber(value, measure.numberFormat),
                         seriesKey = seriesKey,
                         seriesLabel = seriesLabel,
@@ -208,14 +214,23 @@ private class VisualizationPlanner(
             val xValue = resultCellDecimal(record.cell(x.column))
             val yValue = resultCellDecimal(record.cell(yColumn))
             if (xValue == null || yValue == null) return@mapNotNull null
+            val xDouble = xValue.toDouble().takeIf(Double::isFinite)
+            val yDouble = yValue.toDouble().takeIf(Double::isFinite)
+            if (xDouble == null || yDouble == null) {
+                warnings += "Skipped non-finite scatter point"
+                return@mapNotNull null
+            }
             val seriesBucket = config.series?.let { seriesBucket(record.cell(it.column), it) }
-            val size = config.size?.let { resultCellDecimal(record.cell(it.column))?.toDouble() }
+            val size =
+                config.size?.let {
+                    resultCellDecimal(record.cell(it.column))?.toDouble()?.takeIf(Double::isFinite)
+                }
             VisualizationMark(
                 id = "row:${record.index}",
                 xKey = xValue.toPlainString(),
                 xLabel = xValue.stripTrailingZeros().toPlainString(),
-                xValue = xValue.toDouble(),
-                y = yValue.toDouble(),
+                xValue = xDouble,
+                y = yDouble,
                 formattedY = formatVisualizationNumber(yValue, yMeasure.numberFormat),
                 seriesKey = seriesBucket?.key ?: yMeasure.alias,
                 seriesLabel = seriesBucket?.label ?: yMeasure.label,
@@ -264,16 +279,21 @@ private class VisualizationPlanner(
                     "Empty bins omitted because the range spans more than $MAX_CONTIGUOUS_HISTOGRAM_BINS bins."
                 groups.keys.sorted()
             }
-        return indices.map { index ->
+        return indices.mapNotNull { index ->
             val lower = start.add(BigDecimal(index).multiply(size))
             val upper = lower.add(size)
+            val xDouble = lower.toDouble().takeIf(Double::isFinite)
+            if (xDouble == null) {
+                warnings += "Skipped non-finite histogram bin"
+                return@mapNotNull null
+            }
             val grouped = groups[index].orEmpty()
             val label = "${plain(lower)} – ${plain(upper)}"
             VisualizationMark(
                 id = "bin:${plain(lower)}",
                 xKey = plain(lower),
                 xLabel = label,
-                xValue = lower.toDouble(),
+                xValue = xDouble,
                 y = grouped.size.toDouble(),
                 formattedY = autoDecimalFormat.format(grouped.size.toBigDecimal()),
                 seriesKey = "count",
@@ -288,6 +308,11 @@ private class VisualizationPlanner(
     private fun kpiMarks(records: List<ChartRecord>): List<VisualizationMark> {
         val measure = config.values.single()
         val value = aggregate(records, measure) ?: return emptyList()
+        val yDouble = value.toDouble().takeIf(Double::isFinite)
+        if (yDouble == null) {
+            warnings += "Skipped non-finite value for ${measure.label}"
+            return emptyList()
+        }
         val id = "kpi:${measure.alias}"
         plainValues[id] = plain(value)
         return listOf(
@@ -295,7 +320,7 @@ private class VisualizationPlanner(
                 id = id,
                 xKey = "",
                 xLabel = measure.label,
-                y = value.toDouble(),
+                y = yDouble,
                 formattedY = formatVisualizationNumber(value, measure.numberFormat),
                 seriesKey = measure.alias,
                 seriesLabel = measure.label,
@@ -344,26 +369,12 @@ private class VisualizationPlanner(
                             .mapTo(mutableSetOf()) { it.first }
                     else ->
                         nonNullScored
-                            .filter { (_, value) -> passesValueComparison(value, filter) }
+                            .filter { (_, value) -> passesValueFilterComparison(value, filter) }
                             .mapTo(mutableSetOf()) { it.first }
                 }
             current = current.filter { groupKey(it) in retainedKeys }
         }
         return current
-    }
-
-    private fun passesValueComparison(value: BigDecimal, filter: PivotFilter.Value): Boolean {
-        val first = filter.value.trim().toBigDecimalOrNull() ?: return false
-        val second = filter.secondValue?.trim()?.toBigDecimalOrNull()
-        return when (filter.op) {
-            ValueFilterOp.GreaterThan -> value > first
-            ValueFilterOp.GreaterThanOrEqual -> value >= first
-            ValueFilterOp.LessThan -> value < first
-            ValueFilterOp.LessThanOrEqual -> value <= first
-            ValueFilterOp.Between -> second != null && value >= first && value <= second
-            ValueFilterOp.Top,
-            ValueFilterOp.Bottom -> true
-        }
     }
 
     private fun canonicalSeriesOrder(marks: List<VisualizationMark>): List<VisualizationSeries> {
@@ -403,7 +414,13 @@ private class VisualizationPlanner(
                         groups
                     }
                 VisualizationSortTarget.Category ->
-                    groups.sortedBy { it.first().xLabel.lowercase() }
+                    groups.sortedWith { left, right ->
+                        compareExploreBuckets(
+                            xBuckets[left.first().xKey],
+                            xBuckets[right.first().xKey],
+                            ignoreCase = true,
+                        )
+                    }
                 VisualizationSortTarget.Value ->
                     groups.sortedBy { group ->
                         val primary = group.filter { it.axis == ValueAxis.Primary }
@@ -418,6 +435,9 @@ private class VisualizationPlanner(
             group.sortedBy { mark -> seriesRank[mark.seriesKey] ?: Int.MAX_VALUE }
         }
     }
+
+    private fun xBucket(cell: ResultCell, field: VisualizationField): ExploreBucket =
+        bucket(cell, field).also { xBuckets.putIfAbsent(it.key, it) }
 
     private fun seriesBucket(cell: ResultCell, field: VisualizationField): ExploreBucket =
         bucket(cell, field).also { seriesBuckets.putIfAbsent(it.key, it) }

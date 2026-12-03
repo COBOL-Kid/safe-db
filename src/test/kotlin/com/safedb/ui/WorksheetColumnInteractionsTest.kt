@@ -16,6 +16,7 @@ import com.safedb.explore.WorksheetGroup
 import com.safedb.explore.WorksheetSort
 import com.safedb.explore.WorksheetValueRef
 import com.safedb.explore.applyWorksheet
+import com.safedb.explore.removeWorksheetCalculation
 import com.safedb.model.QueryResult
 import com.safedb.model.ResultCell
 import com.safedb.model.ResultColumn

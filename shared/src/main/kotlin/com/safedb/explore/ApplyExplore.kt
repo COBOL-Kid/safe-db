@@ -67,25 +67,9 @@ private class PivotEngine(private val sample: QueryResult, private val config: E
                     val key = pivotCellKey(record.row.getOrNull(columnIndex))
                     groupedRows.getOrPut(key, ::BitSet).set(record.index)
                 }
-                val scored = groupedRows.map { (key, rows) ->
-                    key to aggregateDecimal(rows, activeRows, filter.measureAlias)
-                }
                 val retainedKeys =
-                    when (filter.op) {
-                        ValueFilterOp.Top ->
-                            scored
-                                .sortedByDescending { it.second }
-                                .take(filter.count.coerceAtLeast(1))
-                                .mapTo(mutableSetOf()) { it.first }
-                        ValueFilterOp.Bottom ->
-                            scored
-                                .sortedBy { it.second }
-                                .take(filter.count.coerceAtLeast(1))
-                                .mapTo(mutableSetOf()) { it.first }
-                        else ->
-                            scored
-                                .filter { (_, value) -> passesValueComparison(value, filter) }
-                                .mapTo(mutableSetOf()) { it.first }
+                    filterByMeasureValue(groupedRows.entries.toList(), filter, { it.value }) {
+                        it.key
                     }
                 val retainedRows = BitSet(sample.rows.size)
                 retainedKeys.forEach { key -> groupedRows[key]?.let(retainedRows::or) }
@@ -400,28 +384,41 @@ private class PivotEngine(private val sample: QueryResult, private val config: E
             .filterIsInstance<PivotFilter.Value>()
             .filter { it.column == dimension.column }
             .forEach { filter ->
-                val scored = children.map {
-                    it to aggregateDecimal(it.rows, activeRows, filter.measureAlias)
-                }
-                children =
-                    when (filter.op) {
-                        ValueFilterOp.Top ->
-                            scored
-                                .sortedByDescending { it.second }
-                                .take(filter.count.coerceAtLeast(1))
-                                .map { it.first }
-                        ValueFilterOp.Bottom ->
-                            scored
-                                .sortedBy { it.second }
-                                .take(filter.count.coerceAtLeast(1))
-                                .map { it.first }
-                        else ->
-                            scored
-                                .filter { (_, value) -> passesValueComparison(value, filter) }
-                                .map { it.first }
-                    }
+                children = filterByMeasureValue(children, filter, { it.rows }) { it }
             }
         return children
+    }
+
+    private fun <T, R> filterByMeasureValue(
+        items: List<T>,
+        filter: PivotFilter.Value,
+        rowsOf: (T) -> BitSet,
+        mapItem: (T) -> R,
+    ): List<R> {
+        if (measures.none { it.alias == filter.measureAlias }) return items.map(mapItem)
+        val nonNullScored = items.mapNotNull { item ->
+            val value =
+                resultCellDecimal(
+                    aggregateValues(rowsOf(item), activeRows)[filter.measureAlias],
+                )
+            value?.let { item to it }
+        }
+        return when (filter.op) {
+            ValueFilterOp.Top ->
+                nonNullScored
+                    .sortedByDescending { it.second }
+                    .take(filter.count.coerceAtLeast(1))
+                    .map { mapItem(it.first) }
+            ValueFilterOp.Bottom ->
+                nonNullScored
+                    .sortedBy { it.second }
+                    .take(filter.count.coerceAtLeast(1))
+                    .map { mapItem(it.first) }
+            else ->
+                nonNullScored
+                    .filter { (_, value) -> passesValueFilterComparison(value, filter) }
+                    .map { mapItem(it.first) }
+        }
     }
 
     private fun sortAxisChildren(node: AxisNode, dimension: PivotDimension): List<AxisNode> {
@@ -481,20 +478,6 @@ private class PivotEngine(private val sample: QueryResult, private val config: E
                     }
                 }
         }
-
-    private fun passesValueComparison(value: BigDecimal, filter: PivotFilter.Value): Boolean {
-        val first = filter.value.toBigDecimalOrNull() ?: return true
-        return when (filter.op) {
-            ValueFilterOp.GreaterThan -> value > first
-            ValueFilterOp.GreaterThanOrEqual -> value >= first
-            ValueFilterOp.LessThan -> value < first
-            ValueFilterOp.LessThanOrEqual -> value <= first
-            ValueFilterOp.Between ->
-                value >= first && value <= (filter.secondValue?.toBigDecimalOrNull() ?: first)
-            ValueFilterOp.Top,
-            ValueFilterOp.Bottom -> true
-        }
-    }
 
     private fun transformedValue(
         rowNode: AxisNode,
@@ -781,3 +764,17 @@ fun pivotCellMatches(cell: ResultCell?, includedKeys: Set<String>): Boolean {
 
 fun pivotCellLineageKey(rowPath: String, columnPath: String, measureAlias: String): String =
     cellKey(rowPath, columnPath, measureAlias)
+
+internal fun passesValueFilterComparison(value: BigDecimal, filter: PivotFilter.Value): Boolean {
+    val first = filter.value.trim().toBigDecimalOrNull() ?: return false
+    val second = filter.secondValue?.trim()?.toBigDecimalOrNull()
+    return when (filter.op) {
+        ValueFilterOp.GreaterThan -> value > first
+        ValueFilterOp.GreaterThanOrEqual -> value >= first
+        ValueFilterOp.LessThan -> value < first
+        ValueFilterOp.LessThanOrEqual -> value <= first
+        ValueFilterOp.Between -> second != null && value >= first && value <= second
+        ValueFilterOp.Top,
+        ValueFilterOp.Bottom -> true
+    }
+}

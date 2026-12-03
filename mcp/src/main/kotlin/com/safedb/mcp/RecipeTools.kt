@@ -14,6 +14,7 @@ import com.safedb.explore.withTableAwareLabels
 import com.safedb.model.FilterGroup
 import com.safedb.model.QueryResult
 import com.safedb.model.QuerySpec
+import com.safedb.model.ResultCell
 import com.safedb.model.ResultColumn
 import com.safedb.service.SafeDbService
 import io.modelcontextprotocol.kotlin.sdk.server.Server
@@ -228,12 +229,25 @@ private fun worksheetResultReceipt(
 ): CallToolResult {
     val columns =
         deduplicateColumns(
-            projection.columns.map { ResultColumn(it.sourceColumn ?: it.id, it.dataType) },
+            buildList {
+                if (projection.hasRowLabels) add(ResultColumn("group", "text"))
+                projection.columns.forEach {
+                    add(ResultColumn(it.sourceColumn ?: it.id, it.dataType))
+                }
+            },
         )
     val converted =
         QueryResult(
             columns = columns,
-            rows = projection.rows.map { row -> row.cells.map { it.value } },
+            rows =
+                projection.rows.map { row ->
+                    buildList {
+                        if (projection.hasRowLabels) {
+                            add(row.rowLabel?.let(ResultCell::text) ?: ResultCell.Null)
+                        }
+                        row.cells.forEach { add(it.value) }
+                    }
+                },
             rowCount = projection.rows.size,
             truncated = false,
             warnings = worksheet.warnings,
@@ -252,13 +266,13 @@ private fun worksheetResultReceipt(
             rowCount = projection.rows.size,
             sampleCapped = entry.result.truncated,
             worksheetTruncated = slice.moreRowsRemain || slice.cellsTruncated,
-            warnings = worksheet.warnings + worksheet.calculationWarnings(),
+            warnings = worksheet.warnings + projection.calculationWarnings(),
             rows = slice.rows,
         )
     return objectToolResult(receipt)
 }
 
-private fun WorksheetPreview.calculationWarnings(): List<String> {
+private fun WorksheetTableProjection.calculationWarnings(): List<String> {
     val counts = linkedMapOf<Pair<Int, String>, Int>()
     var omitted = 0
     rows.forEach { row ->

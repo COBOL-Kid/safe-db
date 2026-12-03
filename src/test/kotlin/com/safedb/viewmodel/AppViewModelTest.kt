@@ -918,10 +918,12 @@ class AppViewModelTest {
                     onSelectConnection = { selectedSchema = it.schema },
                     onRestored = { navigated = true },
                 )
-                assertNull(viewModel.explore.value)
-                assertEquals("public", selectedSchema)
+                assertNotNull(viewModel.explore.value)
+                assertNull(selectedSchema)
 
                 advanceUntilIdle()
+                assertNull(viewModel.explore.value)
+                assertEquals("public", selectedSchema)
                 assertTrue(navigated)
                 assertEquals("r-from-explore", viewModel.pendingRecipeRun.value?.recipe?.id)
             } finally {
@@ -1255,5 +1257,95 @@ class AppViewModelTest {
             advanceUntilIdle()
 
             assertNull(viewModel.queryRestoreError.value)
+        }
+
+    @Test
+    fun cancelPendingQueryRestoreSupersedesInFlightRestore() =
+        runTest(dispatcher) {
+            val gate = CompletableDeferred<Schema>()
+            val service =
+                object : FakeSafeDbServiceSupport() {
+                    override suspend fun getSchema(connectionId: String): Schema = gate.await()
+                }
+            val viewModel = AppViewModel(service, dispatcher)
+            try {
+                advanceUntilIdle()
+                var restoredResult: Boolean? = null
+                viewModel.restoreQueryForConnection("c1", sampleSpec()) { restored ->
+                    restoredResult = restored
+                }
+                runCurrent()
+
+                viewModel.cancelPendingQueryRestore()
+                gate.complete(Schema(listOf(sampleTable())))
+                advanceUntilIdle()
+
+                assertEquals(false, restoredResult)
+                assertNull(viewModel.schema.loadedConnectionId)
+                assertTrue(viewModel.query.canvasTables.isEmpty())
+                assertNull(viewModel.queryRestoreError.value)
+            } finally {
+                viewModel.close()
+            }
+        }
+
+    @Test
+    fun runRecipeFromExploreFailureKeepsExploreOpenAndPreservesConnection() =
+        runTest(dispatcher) {
+            val service =
+                object : FakeSafeDbServiceSupport() {
+                    override suspend fun getSchema(connectionId: String): Schema {
+                        throw ConnectionNotFoundException()
+                    }
+                }
+            val viewModel = AppViewModel(service, dispatcher)
+            try {
+                advanceUntilIdle()
+                val connection = testConnection()
+                val sample =
+                    QueryResult(
+                        columns = listOf(ResultColumn("t0__status", "varchar")),
+                        rows = listOf(listOf(ResultCell.text("pending"))),
+                        rowCount = 1,
+                        truncated = false,
+                        warnings = emptyList(),
+                    )
+                viewModel.openExplore(
+                    connection,
+                    BuilderQuerySample(connection.id, sampleSpec(), sample),
+                )
+                assertNotNull(viewModel.explore.value)
+
+                var selectedCalled = false
+                var restoredCalled = false
+                val recipe =
+                    ExploreRecipe(
+                        id = "r-fail-explore",
+                        name = "Broken explore recipe",
+                        createdAt = "1",
+                        updatedAt = "1",
+                        defaultMode = ExploreMode.Pivot,
+                        pivot = ExploreConfig(),
+                        querySpec = sampleSpec(),
+                    )
+                viewModel.runRecipeFromExplore(
+                    connection = connection,
+                    recipe = recipe,
+                    onSelectConnection = { selectedCalled = true },
+                    onRestored = { restoredCalled = true },
+                )
+                advanceUntilIdle()
+
+                assertNotNull(viewModel.explore.value)
+                assertFalse(selectedCalled)
+                assertFalse(restoredCalled)
+                assertNull(viewModel.pendingRecipeRun.value)
+                assertEquals(
+                    "Could not restore query: the saved connection no longer exists.",
+                    viewModel.queryRestoreError.value,
+                )
+            } finally {
+                viewModel.close()
+            }
         }
 }

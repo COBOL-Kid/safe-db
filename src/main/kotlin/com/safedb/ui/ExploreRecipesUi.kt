@@ -567,7 +567,7 @@ internal fun RecipeLibraryDialog(
                         available =
                             recipe.querySpec != null ||
                                 mapping.unresolved.isEmpty() ||
-                                recipe.requiredFields.isNotEmpty(),
+                                recipe.requiredFields.isEmpty(),
                         reason =
                             mapping.unresolved
                                 .takeIf { it.isNotEmpty() }

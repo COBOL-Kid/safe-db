@@ -22,6 +22,7 @@ import com.safedb.SchemaSelectionSource
 import com.safedb.model.ColumnInfo
 import com.safedb.model.ConnectionDef
 import com.safedb.model.Dialect
+import com.safedb.model.FilterGroup
 import com.safedb.model.FilterLiteral
 import com.safedb.model.FilterOp
 import com.safedb.model.FilterSpec
@@ -30,12 +31,14 @@ import com.safedb.model.JoinSpec
 import com.safedb.model.LiteralKind
 import com.safedb.model.QueryResult
 import com.safedb.model.QueryRiskGate
+import com.safedb.model.QuerySpec
 import com.safedb.model.ResultCell
 import com.safedb.model.ResultColumn
 import com.safedb.model.Schema
 import com.safedb.model.SortDirection
 import com.safedb.model.SortSpec
 import com.safedb.model.TableInfo
+import com.safedb.model.TableRef
 import com.safedb.query.QUERY_RISK_SCORE_VERSION
 import com.safedb.query.QueryError
 import com.safedb.query.QueryPlanStatus
@@ -45,6 +48,7 @@ import com.safedb.query.QueryRiskEvaluation
 import com.safedb.query.QueryRiskSeverity
 import com.safedb.query.RiskDecisionReason
 import com.safedb.query.RiskGateState
+import com.safedb.service.ConnectionNotFoundException
 import com.safedb.service.FakeSafeDbServiceSupport
 import com.safedb.service.QueryFailureException
 import com.safedb.service.QueryRunRequest
@@ -575,6 +579,101 @@ class BuilderChromeLayoutTest {
             assertNull(scene.findContaining(BUILDER_LIMIT_MIN_ERROR))
         }
     }
+
+    @Test
+    fun typingPositiveLimitCommitsImmediatelyWithoutBlurBeforeRun() {
+        var capturedLimit: Int? = null
+        withBuilderChrome(
+            width = APP_DEFAULT_WINDOW_WIDTH_DP,
+            height = APP_DEFAULT_WINDOW_HEIGHT_DP,
+            sidebarExpanded = true,
+            service =
+                BuilderChromeService(
+                    onRunQuery = { request ->
+                        capturedLimit = request.spec.limit
+                        queryRunResult(
+                            QueryResult(
+                                columns = listOf(ResultColumn("id", "bigint")),
+                                rows = listOf(listOf(ResultCell.IntegerCell(1L))),
+                                rowCount = 1,
+                                truncated = false,
+                                warnings = emptyList(),
+                            ),
+                        )
+                    },
+                ),
+            prepare = { _, viewModel -> viewModel.query.addTable(customersTable) },
+        ) { scene ->
+            val limitField = scene.requireExact("500 | Row limit")
+            limitField.config[SemanticsActions.RequestFocus].action!!.invoke()
+            scene.settle()
+            limitField.config[SemanticsActions.SetText].action!!.invoke(AnnotatedString("42"))
+            scene.settle()
+
+            scene.click(scene.requireExact("Run").boundsInRoot.center)
+            scene.settle()
+
+            assertEquals(42, capturedLimit)
+        }
+    }
+
+    @Test
+    fun clearingBuilderResetsInvalidLimitDraftAndExitsMaximizedResults() {
+        var vmRef: AppViewModel? = null
+        withBuilderChrome(
+            width = APP_DEFAULT_WINDOW_WIDTH_DP,
+            height = APP_DEFAULT_WINDOW_HEIGHT_DP,
+            sidebarExpanded = true,
+            prepare = { _, viewModel ->
+                vmRef = viewModel
+                viewModel.query.addTable(customersTable)
+            },
+        ) { scene ->
+            val viewModel = assertNotNull(vmRef)
+            scene.click(scene.requireExact("Run").boundsInRoot.center)
+            scene.settle()
+            scene.click(scene.requireContaining("Maximize results").boundsInRoot.center)
+            scene.settle()
+            assertNull(scene.findExact("Move customers table"))
+
+            val limitField = scene.requireExact("500 | Row limit")
+            limitField.config[SemanticsActions.RequestFocus].action!!.invoke()
+            scene.settle()
+            limitField.config[SemanticsActions.SetText].action!!.invoke(AnnotatedString("0"))
+            scene.settle()
+            assertNotNull(scene.findExact("0 | Row limit"))
+
+            // Clearing via Clear button restores canvas and resets the invalid limit draft.
+            scene.click(scene.requireExact("Clear").boundsInRoot.center)
+            scene.settle()
+            assertNotNull(
+                scene.findContaining("Click + next to a table in the sidebar to add it."),
+            )
+
+            viewModel.query.addTable(customersTable)
+            scene.settle()
+            scene.requireExact("500 | Row limit")
+            assertFalse(SemanticsProperties.Disabled in scene.requireExact("Run").config)
+
+            // Failed restore surfaces dismissible banner on Builder too.
+            viewModel.restoreQueryForConnection(
+                "c_missing",
+                QuerySpec(
+                    tables = listOf(TableRef("public", "customers", "t0")),
+                    columns = emptyList(),
+                    joins = emptyList(),
+                    filters = FilterGroup.empty(),
+                    limit = 50,
+                ),
+            )
+            scene.settle()
+            assertNotNull(scene.findContaining("no longer exists"))
+
+            scene.click(scene.requireExact("Dismiss").boundsInRoot.center)
+            scene.settle()
+            assertNull(scene.findContaining("no longer exists"))
+        }
+    }
 }
 
 private fun addCustomerFilters(viewModel: AppViewModel) {
@@ -794,8 +893,10 @@ private class BuilderChromeService(
 ) : FakeSafeDbServiceSupport() {
     override suspend fun listConnections() = listOf(localMysql)
 
-    override suspend fun getSchema(connectionId: String) =
-        Schema(listOf(customersTable, ordersTable))
+    override suspend fun getSchema(connectionId: String): Schema {
+        if (connectionId != localMysql.id) throw ConnectionNotFoundException()
+        return Schema(listOf(customersTable, ordersTable))
+    }
 
     override suspend fun runQuery(request: QueryRunRequest): QueryRunResult {
         onRunQuery?.let {

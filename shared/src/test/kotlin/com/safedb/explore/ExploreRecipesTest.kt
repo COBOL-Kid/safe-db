@@ -568,6 +568,70 @@ class ExploreRecipesTest {
         assertEquals("[amount] + [raw_other]", c2Formula)
     }
 
+    @Test
+    fun typeCompatibilityDelegatesToCatalogClassificationAndRemapClearsStaleSourceTable() {
+        assertTrue(compatibleTypes("serial", "int4"))
+        assertTrue(compatibleTypes("bigserial", "bigint unsigned"))
+        assertTrue(!compatibleTypes("point", "int"))
+        assertTrue(compatibleTypes("raw", "varbinary"))
+
+        val mixedSpec =
+            QuerySpec(
+                tables = listOf(TableRef("SAFEDB", "ORDERS", "o")),
+                columns = emptyList(),
+                joins = emptyList(),
+                filters = FilterGroup.empty(),
+                limit = 100,
+            )
+        val mixedSample =
+            QueryResult(
+                columns = listOf(ResultColumn("O__STATUS", "varchar")),
+                rows = emptyList(),
+                rowCount = 0,
+                truncated = false,
+                warnings = emptyList(),
+            )
+        val savedFields =
+            recipeFields(
+                mixedSample,
+                mixedSpec,
+                ExploreConfig(rowDimensions = listOf(PivotDimension("O__STATUS"))),
+                null,
+                null,
+            )
+        assertEquals("STATUS", savedFields.single().label)
+        assertEquals("ORDERS", savedFields.single().sourceTable)
+
+        val original =
+            recipe(listOf(RecipeField("t0__amount", "Amount", "decimal", "orders")))
+                .copy(
+                    pivot =
+                        ExploreConfig(
+                            measures = listOf(PivotMeasure("s", MeasureFn.Sum, "t0__amount")),
+                        ),
+                )
+        val remapped = remapRecipe(original, mapOf("t0__amount" to "t0__price"))
+        val refundsSpec =
+            QuerySpec(
+                tables = listOf(TableRef("public", "refunds", "t0")),
+                columns = emptyList(),
+                joins = emptyList(),
+                filters = FilterGroup.empty(),
+                limit = 100,
+            )
+        val refundsSample =
+            QueryResult(
+                columns = listOf(ResultColumn("t0__price", "decimal")),
+                rows = emptyList(),
+                rowCount = 0,
+                truncated = false,
+                warnings = emptyList(),
+            )
+        val reResolved = resolveRecipeFields(remapped, refundsSample, refundsSpec)
+        assertTrue(reResolved.unresolved.isEmpty())
+        assertEquals("t0__price", reResolved.resolved["t0__price"])
+    }
+
     private fun recipe(fields: List<RecipeField>) =
         ExploreRecipe(
             id = "r",

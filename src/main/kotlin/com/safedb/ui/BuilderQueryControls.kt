@@ -853,8 +853,13 @@ internal fun LimitValueField(
     var lastSyncKey by remember { mutableStateOf(Triple(limit, uncapped, resetVersion)) }
     val currentSyncKey = Triple(limit, uncapped, resetVersion)
     if (currentSyncKey != lastSyncKey) {
+        val resetChanged =
+            currentSyncKey.second != lastSyncKey.second || currentSyncKey.third != lastSyncKey.third
         lastSyncKey = currentSyncKey
-        draft = limitFieldText(limit, uncapped)
+        // Preserve in-progress typing (e.g. leading zeros) when onValueChange already committed.
+        if (resetChanged || commitBuilderLimitDraft(draft) != limit) {
+            draft = limitFieldText(limit, uncapped)
+        }
     }
     var focused by remember { mutableStateOf(false) }
     val focusManager = LocalFocusManager.current
@@ -874,7 +879,10 @@ internal fun LimitValueField(
         value = draft,
         onValueChange = { raw ->
             val filtered = raw.filter { it.isDigit() }
-            draft = filtered
+            if (filtered != draft) {
+                draft = filtered
+                commitBuilderLimitDraft(filtered)?.let(onCommit)
+            }
             currentOnInvalidChange(isInvalidBuilderLimitDraft(filtered, uncapped))
         },
         singleLine = true,

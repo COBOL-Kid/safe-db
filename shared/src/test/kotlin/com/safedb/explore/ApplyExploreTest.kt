@@ -1522,6 +1522,133 @@ class ApplyExploreTest {
         )
     }
 
+    @Test
+    fun pivotValueFiltersTrimBoundsExcludeNullGroupsAndPruneOnMeasureRemoval() {
+        val sample =
+            QueryResult(
+                columns =
+                    listOf(
+                        ResultColumn("region", "varchar"),
+                        ResultColumn("amount", "decimal"),
+                    ),
+                rows =
+                    listOf(
+                        listOf(ResultCell.text("Austin"), ResultCell.IntegerCell(-10)),
+                        listOf(ResultCell.text("Boston"), ResultCell.IntegerCell(20)),
+                        listOf(ResultCell.text("Denver"), ResultCell.Null),
+                    ),
+                rowCount = 3,
+                truncated = false,
+                warnings = emptyList(),
+            )
+        val topOne =
+            applyExplore(
+                sample,
+                ExploreConfig(
+                    rowDimensions = listOf(PivotDimension("region")),
+                    measures = listOf(PivotMeasure("avg", MeasureFn.Avg, "amount")),
+                    filters =
+                        listOf(
+                            PivotFilter.Value(
+                                id = "top",
+                                column = "region",
+                                label = "region",
+                                measureAlias = "avg",
+                                op = ValueFilterOp.Top,
+                                count = 1,
+                            ),
+                        ),
+                    showColumnTotals = false,
+                ),
+            )
+        assertEquals(
+            listOf("Boston"),
+            topOne.result.rows.map { (it[0] as ResultCell.TextCell).value.text },
+        )
+
+        val trimmedAndNeg =
+            applyExplore(
+                sample,
+                ExploreConfig(
+                    rowDimensions = listOf(PivotDimension("region")),
+                    measures = listOf(PivotMeasure("avg", MeasureFn.Avg, "amount")),
+                    filters =
+                        listOf(
+                            PivotFilter.Value(
+                                id = "gt",
+                                column = "region",
+                                label = "region",
+                                measureAlias = "avg",
+                                op = ValueFilterOp.GreaterThan,
+                                value = " -20 ",
+                            ),
+                        ),
+                    showColumnTotals = false,
+                ),
+            )
+        // Denver (null avg) is excluded; Austin (-10) and Boston (20) are retained.
+        assertEquals(
+            listOf("Austin", "Boston"),
+            trimmedAndNeg.result.rows.map { (it[0] as ResultCell.TextCell).value.text },
+        )
+
+        val invalidBound =
+            applyExplore(
+                sample,
+                ExploreConfig(
+                    rowDimensions = listOf(PivotDimension("region")),
+                    measures = listOf(PivotMeasure("avg", MeasureFn.Avg, "amount")),
+                    filters =
+                        listOf(
+                            PivotFilter.Value(
+                                id = "bad",
+                                column = "region",
+                                label = "region",
+                                measureAlias = "avg",
+                                op = ValueFilterOp.GreaterThan,
+                                value = "abc",
+                            ),
+                        ),
+                    showColumnTotals = false,
+                ),
+            )
+        assertTrue(invalidBound.result.rows.isEmpty())
+
+        val measure = PivotMeasure("avg", MeasureFn.Avg, "amount")
+        val pruned =
+            removePivotMeasure(
+                ExploreConfig(
+                    rowDimensions =
+                        listOf(
+                            PivotDimension(
+                                "region",
+                                sortMode = DimensionSortMode.ValueDescending,
+                                sortMeasureAlias = "avg",
+                            ),
+                        ),
+                    measures = listOf(measure),
+                    filters =
+                        listOf(
+                            PivotFilter.Value(
+                                id = "f1",
+                                column = "region",
+                                label = "region",
+                                measureAlias = "avg",
+                                op = ValueFilterOp.Top,
+                                count = 5,
+                            ),
+                        ),
+                    sort = ExploreSort(ExploreSortTarget.Measure("avg"), SortDir.Desc),
+                ),
+                measure,
+            )
+        assertTrue(pruned.measures.isEmpty())
+        assertTrue(pruned.filters.isEmpty())
+        assertEquals(null, pruned.sort)
+        assertEquals(null, pruned.rowDimensions.single().sortMeasureAlias)
+        assertEquals(DimensionSortMode.LabelDescending, pruned.rowDimensions.single().sortMode)
+    }
+
     private fun twoDimensionRegionStatusPivot(showSubtotals: Boolean): ExplorePreviewResult =
         applyExplore(
             sampleResult(),

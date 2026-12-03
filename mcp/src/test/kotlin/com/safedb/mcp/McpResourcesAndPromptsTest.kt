@@ -297,6 +297,17 @@ class McpResourcesAndPromptsTest {
                 "connection_failed",
                 missingPassword.data?.jsonObject?.get("error")?.jsonPrimitive?.content,
             )
+
+            val toolMissingPassword = client.callTool("list_tables", mapOf("connection_id" to "c1"))
+            assertTrue(toolMissingPassword.isError == true)
+            val toolError =
+                Json.parseToJsonElement((toolMissingPassword.content.single() as TextContent).text)
+                    .jsonObject
+            assertEquals(ERROR_CONNECTION, toolError.getValue("error").jsonPrimitive.content)
+            assertEquals(
+                "Password not found for this connection.",
+                toolError.getValue("message").jsonPrimitive.content,
+            )
         }
     }
 

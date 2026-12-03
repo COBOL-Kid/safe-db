@@ -419,6 +419,59 @@ class FilterRowLayoutTest {
             assertEquals(true, chip2.config[SemanticsProperties.Focused])
         }
     }
+
+    @Test
+    fun removingEarlierInListItemPreservesRemainingItemsAndFocusEditsWithStableKeys() {
+        val viewModel = filterRowViewModel(customersTable, customersInListFilter)
+        withComposeScene(
+            width = 720,
+            height = 220,
+            content = {
+                SafeDbTheme(isDark = false) {
+                    val leaf = (viewModel.filters.children.single() as FilterNode.Leaf).spec
+                    Box(Modifier.fillMaxWidth()) {
+                        FilterRow(
+                            queryViewModel = viewModel,
+                            filter = leaf,
+                            path = listOf(0),
+                        )
+                    }
+                }
+            },
+        ) { scene ->
+            fun inputField(index: Int) =
+                scene.requireContaining("Filter value $index for full_name").let { container ->
+                    scene.allSemanticsNodes().first { node ->
+                        SemanticsActions.SetText in node.config &&
+                            node.boundsInRoot.left >= container.boundsInRoot.left - 1f &&
+                            node.boundsInRoot.right <= container.boundsInRoot.right + 1f &&
+                            node.boundsInRoot.top >= container.boundsInRoot.top - 1f &&
+                            node.boundsInRoot.bottom <= container.boundsInRoot.bottom + 1f
+                    }
+                }
+
+            // Remove the first value ("alice"), then edit the new first value ("bob") -> "bobby".
+            scene.click(scene.requireExact("Remove value 1 for full_name").boundsInRoot.center)
+            scene.settle()
+
+            val firstRemaining = inputField(1)
+            firstRemaining.config[SemanticsActions.RequestFocus].action!!.invoke()
+            scene.settle()
+            firstRemaining.config[SemanticsActions.SetText]
+                .action!!
+                .invoke(
+                    AnnotatedString("bobby"),
+                )
+            scene.settle()
+
+            val literals =
+                ((viewModel.filters.children.single() as FilterNode.Leaf).spec.value
+                        as FilterValue.ListValue)
+                    .literals
+                    .map { it.text }
+            assertEquals(listOf("bobby", "carol"), literals)
+        }
+    }
 }
 
 private val ordersTable =

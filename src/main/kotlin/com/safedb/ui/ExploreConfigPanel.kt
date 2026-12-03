@@ -58,6 +58,7 @@ import com.safedb.explore.PivotMeasure
 import com.safedb.explore.SortDir
 import com.safedb.explore.SubtotalPosition
 import com.safedb.explore.displayColumnLabel
+import com.safedb.explore.removePivotMeasure
 import com.safedb.ui.components.MenuActionRow
 import com.safedb.ui.components.MenuSectionLabel
 import com.safedb.ui.components.SafeDropdownMenu
@@ -292,9 +293,7 @@ internal fun ExploreConfigPanel(
                         label = measure.label,
                         supportingText = measureSupportingText(measure, fields),
                         onClick = { editingMeasure = measure },
-                        onRemove = {
-                            onConfigChange(config.copy(measures = config.measures - measure))
-                        },
+                        onRemove = { onConfigChange(removePivotMeasure(config, measure)) },
                     )
                 }
                 MeasurePickerButton(

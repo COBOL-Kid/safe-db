@@ -103,6 +103,8 @@ internal fun BuilderScreen(
     onApplyRecipe: (ExploreRecipe, ConnectionDef) -> Unit,
     recipeApplyNotice: String? = null,
     onDismissRecipeApplyNotice: () -> Unit = {},
+    queryRestoreError: String? = null,
+    onDismissQueryRestoreError: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     var showSavePrompt by remember { mutableStateOf(false) }
@@ -113,6 +115,18 @@ internal fun BuilderScreen(
     var resizing by remember { mutableStateOf(false) }
     var limitInvalid by remember { mutableStateOf(false) }
     var limitResetVersion by remember { mutableIntStateOf(0) }
+    var previousConnectionId by remember { mutableStateOf(connection?.id) }
+    var hadCanvasTables by remember { mutableStateOf(queryViewModel.tableCount > 0) }
+    LaunchedEffect(connection?.id, queryViewModel.tableCount) {
+        val connectionChanged = connection?.id != previousConnectionId
+        val clearedToEmpty = hadCanvasTables && queryViewModel.tableCount == 0
+        previousConnectionId = connection?.id
+        hadCanvasTables = queryViewModel.tableCount > 0
+        if (connectionChanged || clearedToEmpty) {
+            limitInvalid = false
+            limitResetVersion++
+        }
+    }
     val limitChoices = BUILDER_LIMIT_CHOICES
     val schema = schemaViewModel.schema
     val preliminaryRisk =
@@ -506,7 +520,14 @@ internal fun BuilderScreen(
                                 resultsHeight.coerceIn(ResultsPaneMinHeight, maxNormalHeight)
                             ResultsPaneMode.Maximized -> maxWorkspaceHeight
                         }
-                    val resultsMaximized = resultsPaneMode == ResultsPaneMode.Maximized
+                    val resultsMaximized =
+                        resultsPaneMode == ResultsPaneMode.Maximized && currentSample != null
+                    LaunchedEffect(currentSample == null) {
+                        if (currentSample == null && resultsPaneMode != ResultsPaneMode.Normal) {
+                            resultsPaneMode = ResultsPaneMode.Normal
+                            resultsHeight = RESULTS_PANE_DEFAULT_HEIGHT
+                        }
+                    }
                     LaunchedEffect(currentSample?.result, currentSample?.stale) {
                         val sample = currentSample ?: return@LaunchedEffect
                         if (sample.stale || resultsPaneMode != ResultsPaneMode.Normal)
@@ -529,6 +550,13 @@ internal fun BuilderScreen(
                             recipeApplyNotice?.let { notice ->
                                 MessageBanner(text = notice, kind = BannerKind.WARNING) {
                                     TextButton(onClick = onDismissRecipeApplyNotice) {
+                                        Text("Dismiss")
+                                    }
+                                }
+                            }
+                            queryRestoreError?.let { error ->
+                                MessageBanner(text = error, kind = BannerKind.ERROR) {
+                                    TextButton(onClick = onDismissQueryRestoreError) {
                                         Text("Dismiss")
                                     }
                                 }

@@ -6,6 +6,7 @@ import com.safedb.model.Dialect
 import com.safedb.model.displayName
 import com.safedb.platform.DesktopPlatform
 import com.safedb.secrets.ENV_BACKEND
+import com.safedb.secrets.PasswordNotFoundException
 import com.safedb.secrets.RequestedBackend
 import com.safedb.secrets.SecretsManager
 import com.safedb.service.ConnectionNotFoundException
@@ -276,6 +277,8 @@ internal suspend fun runMcpTool(
     } catch (error: ToolFailure) {
         error.result
     } catch (error: ConnectionFailedException) {
+        toolError(ERROR_CONNECTION, error.message ?: fallback)
+    } catch (error: PasswordNotFoundException) {
         toolError(ERROR_CONNECTION, error.message ?: fallback)
     } catch (error: QueryFailureException) {
         mapSqlToolFailure(error)

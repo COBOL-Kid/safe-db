@@ -15,6 +15,7 @@ import java.net.SocketTimeoutException
 import java.net.UnknownHostException
 import java.sql.SQLTimeoutException
 import java.sql.SQLTransientConnectionException
+import java.util.concurrent.atomic.AtomicReference
 import java.util.concurrent.locks.ReentrantLock
 import kotlin.concurrent.withLock
 import kotlin.time.Duration.Companion.milliseconds
@@ -241,33 +242,38 @@ sealed class Adapter {
             val config = createDataSourceConfig(def, password, connectTimeoutMs = connectTimeoutMs)
             val outerTimeoutMs =
                 (connectTimeoutMs + CONNECT_OUTER_TIMEOUT_MARGIN_MS).coerceAtLeast(connectTimeoutMs)
+            val opened = AtomicReference<HikariDataSource?>(null)
             return try {
                 // Driver connect/login timeouts enforce the handshake deadline inside JDBC.
                 // runInterruptible is a second hard stop: withTimeout alone cannot unblock
                 // a thread stuck in native poll (pgjdbc doAuthentication).
                 withTimeout(outerTimeoutMs.milliseconds) {
-                    runInterruptible(Dispatchers.IO) {
-                        val dataSource = HikariDataSource(config)
-                        when (def.dialect) {
-                            Dialect.Postgres -> Postgres(dataSource)
-                            Dialect.MySql -> MySql(dataSource)
-                            Dialect.Mssql -> Mssql(MssqlState(dataSource, def, password))
-                            Dialect.Oracle -> Oracle(dataSource)
-                            Dialect.Db2 -> Db2(dataSource)
+                        runInterruptible(Dispatchers.IO) {
+                            val dataSource = HikariDataSource(config).also(opened::set)
+                            when (def.dialect) {
+                                Dialect.Postgres -> Postgres(dataSource)
+                                Dialect.MySql -> MySql(dataSource)
+                                Dialect.Mssql -> Mssql(MssqlState(dataSource, def, password))
+                                Dialect.Oracle -> Oracle(dataSource)
+                                Dialect.Db2 -> Db2(dataSource)
+                            }
                         }
                     }
-                }
+                    .also { opened.set(null) }
             } catch (error: TimeoutCancellationException) {
+                runCatching { opened.getAndSet(null)?.close() }
                 throw ConnectionFailedException(formatConnectionFailure(error, def), error)
             } catch (error: CancellationException) {
+                runCatching { opened.getAndSet(null)?.close() }
                 throw error
             } catch (error: Exception) {
+                runCatching { opened.getAndSet(null)?.close() }
                 throw ConnectionFailedException(formatConnectionFailure(error, def), error)
             }
         }
 
         suspend fun introspectWithTimeout(adapter: Adapter): Schema =
-            withTimeout(INTROSPECTION_TIMEOUT_MS.milliseconds) { adapter.introspect() }
+            awaitIntrospect(INTROSPECTION_TIMEOUT_MS) { adapter.introspect() }
 
         suspend fun explainWithTimeout(
             adapter: Adapter,
@@ -282,6 +288,19 @@ sealed class Adapter {
         }
     }
 }
+
+internal suspend fun awaitIntrospect(
+    timeoutMs: Long = INTROSPECTION_TIMEOUT_MS,
+    block: suspend () -> Schema,
+): Schema =
+    try {
+        withTimeout(timeoutMs.milliseconds) { block() }
+    } catch (error: TimeoutCancellationException) {
+        throw ConnectionFailedException(
+            "Schema introspection timed out after ${timeoutMs / 1000}s",
+            error,
+        )
+    }
 
 internal suspend fun awaitExplain(
     timeoutMs: Int = DEFAULT_TIMEOUT_MS,
@@ -300,7 +319,7 @@ internal suspend fun awaitExplain(
     }
 
 fun unavailablePlanFromError(error: Throwable): ExplainResult.Unavailable {
-    val chain = generateSequence(error) { it.cause }.toList()
+    val chain = collectThrowableChain(error)
     val texts = chain.mapNotNull { it.message }.joinToString("\n")
     val reason =
         when {

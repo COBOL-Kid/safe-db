@@ -470,20 +470,66 @@ private fun parseUrl(raw: String, label: String): ParsedUrl {
         } catch (_: Exception) {
             throw ConnectionStringParseError("$label connection string is not a valid URL.")
         }
-    val host = uri.host
+    var host = uri.host
+    var port = uri.port
+    var rawUserInfo = uri.rawUserInfo
     if (host.isNullOrBlank()) {
-        throw ConnectionStringParseError("$label connection string is not a valid URL.")
+        val fallback = parseUnderscoreAuthority(uri.rawAuthority, label)
+        host = fallback.host
+        port = fallback.port
+        rawUserInfo = fallback.rawUserInfo
     }
     return ParsedUrl(
         scheme = uri.scheme.orEmpty(),
         host = host,
-        port = uri.port,
+        port = port,
         rawPath = uri.rawPath.orEmpty(),
-        rawUserInfo = uri.rawUserInfo,
+        rawUserInfo = rawUserInfo,
         rawQuery = uri.rawQuery,
         rawFragment = uri.rawFragment,
         raw = raw,
     )
+}
+
+private data class ParsedAuthority(
+    val host: String,
+    val port: Int,
+    val rawUserInfo: String?,
+)
+
+// java.net.URI treats authorities whose hostname contains '_' as registry-based (host == null).
+// Recover host/port/userinfo here so valid Docker/service hostnames round-trip cleanly.
+private fun parseUnderscoreAuthority(rawAuthority: String?, label: String): ParsedAuthority {
+    val authority =
+        rawAuthority?.takeIf { it.isNotBlank() }
+            ?: throw ConnectionStringParseError("$label connection string is not a valid URL.")
+    val atIndex = authority.lastIndexOf('@')
+    val userInfo = if (atIndex >= 0) authority.substring(0, atIndex) else null
+    val hostPort = if (atIndex >= 0) authority.substring(atIndex + 1) else authority
+    if (hostPort.isEmpty() || hostPort.startsWith('[')) {
+        throw ConnectionStringParseError("$label connection string is not a valid URL.")
+    }
+    val colonIndex = hostPort.indexOf(':')
+    val (host, port) =
+        if (colonIndex >= 0) {
+            val portText = hostPort.substring(colonIndex + 1)
+            val parsedPort =
+                portText.toIntOrNull()?.takeIf { portText.all(Char::isDigit) && it in 1..65535 }
+                    ?: throw ConnectionStringParseError(
+                        "$label connection string is not a valid URL.",
+                    )
+            hostPort.substring(0, colonIndex) to parsedPort
+        } else {
+            hostPort to -1
+        }
+    if (
+        '_' !in host ||
+            host.isBlank() ||
+            host.any { it.isWhitespace() || it.isISOControl() || it in ";/?#@=&,\\{}" }
+    ) {
+        throw ConnectionStringParseError("$label connection string is not a valid URL.")
+    }
+    return ParsedAuthority(host = host, port = port, rawUserInfo = userInfo)
 }
 
 private fun pathnameDatabase(pathname: String): String =
@@ -548,7 +594,7 @@ private fun sqlServerTransport(
 }
 
 private fun isTrue(value: String?): Boolean =
-    listOf("true", "yes", "mandatory").contains(value?.trim()?.lowercase())
+    listOf("true", "yes", "mandatory", "strict").contains(value?.trim()?.lowercase())
 
 private fun isFalse(value: String?): Boolean =
     listOf("false", "no", "optional").contains(value?.trim()?.lowercase())
@@ -805,11 +851,17 @@ private fun parseSqlServerHost(value: String): Pair<String, Int?> {
         return host to portText.toIntOrNull()
     }
 
+    if (!server.contains(',') && server.count { it == ':' } > 1) {
+        return server to null
+    }
     val parts =
         if (server.contains(',')) server.split(',', limit = 2) else server.split(':', limit = 2)
-    val host = parts[0]
-    val port = parts.getOrNull(1)?.toIntOrNull()
-    return host to port
+    val host = parts[0].trim()
+    val portText = parts.getOrNull(1)?.trim()
+    if (portText != null && (portText.isEmpty() || portText.toIntOrNull() == null)) {
+        throw ConnectionStringParseError("SQL Server connection string has an invalid port.")
+    }
+    return host to portText?.toIntOrNull()
 }
 
 private val AUTHORITY_END_CHARS = charArrayOf('/', '?', '#')
@@ -848,8 +900,8 @@ internal fun decodeComponent(value: String?): String {
     while (index < value.length) {
         val ch = value[index]
         if (ch == '%' && index + 2 < value.length) {
-            val hi = Character.digit(value[index + 1], 16)
-            val lo = Character.digit(value[index + 2], 16)
+            val hi = asciiHexDigit(value[index + 1])
+            val lo = asciiHexDigit(value[index + 2])
             if (hi >= 0 && lo >= 0) {
                 val buf = bytes ?: ByteArrayOutputStream().also { bytes = it }
                 buf.write((hi shl 4) or lo)
@@ -869,6 +921,14 @@ internal fun decodeComponent(value: String?): String {
     }
     return out.toString()
 }
+
+private fun asciiHexDigit(ch: Char): Int =
+    when (ch) {
+        in '0'..'9' -> ch - '0'
+        in 'a'..'f' -> ch - 'a' + 10
+        in 'A'..'F' -> ch - 'A' + 10
+        else -> -1
+    }
 
 internal fun encodeComponent(value: String): String =
     URLEncoder.encode(value, StandardCharsets.UTF_8).replace("+", "%20")

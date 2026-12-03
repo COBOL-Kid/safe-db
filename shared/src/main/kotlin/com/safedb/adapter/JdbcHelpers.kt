@@ -16,6 +16,7 @@ import com.safedb.model.TextValue
 import com.safedb.model.TransportSecurityMode
 import com.safedb.model.mySqlSslMode
 import com.safedb.model.postgresSslMode
+import com.safedb.model.stripHostBrackets
 import com.zaxxer.hikari.HikariConfig
 import com.zaxxer.hikari.HikariDataSource
 import java.io.Reader
@@ -162,7 +163,7 @@ private fun applyMssqlSsl(config: HikariConfig, def: ConnectionDef) {
         TransportSecurityMode.VerifyIdentity -> {
             config.addDataSourceProperty("encrypt", "true")
             config.addDataSourceProperty("trustServerCertificate", "false")
-            config.addDataSourceProperty("hostNameInCertificate", def.host)
+            config.addDataSourceProperty("hostNameInCertificate", stripHostBrackets(def.host))
         }
         TransportSecurityMode.VerifyCa -> {
             config.addDataSourceProperty("encrypt", "true")
@@ -388,7 +389,7 @@ fun decodeJdbcValue(rs: ResultSet, index: Int, typeName: String): ResultCell {
     val normalizedType =
         if (trimmed.endsWith(" UNSIGNED")) {
             val base = trimmed.removeSuffix(" UNSIGNED").substringBefore('(').trim()
-            if (base in UNSIGNED_INTEGER_TYPES) base else trimmed
+            if (base == "BIGINT") "BIGINT UNSIGNED" else base
         } else {
             trimmed.substringBefore('(').trim()
         }
@@ -402,8 +403,6 @@ fun decodeJdbcValue(rs: ResultSet, index: Int, typeName: String): ResultCell {
         else -> readFallback(rs, index)
     }
 }
-
-private val UNSIGNED_INTEGER_TYPES = setOf("TINYINT", "SMALLINT", "MEDIUMINT", "INT", "INTEGER")
 
 private val BOOLEAN_TYPES = setOf("BOOL", "BOOLEAN", "BIT")
 
@@ -439,6 +438,7 @@ private val BINARY_TYPES =
 
 private val TEMPORAL_AND_DECIMAL_TYPES =
     setOf(
+        "BIGINT UNSIGNED",
         "DECIMAL",
         "NEWDECIMAL",
         "NUMERIC",

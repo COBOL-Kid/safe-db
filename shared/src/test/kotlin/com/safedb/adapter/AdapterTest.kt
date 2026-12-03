@@ -26,6 +26,7 @@ import java.sql.ResultSet
 import java.sql.ResultSetMetaData
 import java.sql.SQLException
 import java.sql.SQLTimeoutException
+import java.sql.SQLTransientConnectionException
 import java.sql.Statement
 import java.time.LocalDate
 import java.time.LocalDateTime
@@ -1077,6 +1078,82 @@ class AdapterTest {
             val text = assertIs<ResultCell.TextCell>(cell, bigintType)
             assertEquals("18446744073709551615", text.value.text, bigintType)
         }
+
+        for (floatType in listOf("FLOAT UNSIGNED", "FLOAT(10,2) UNSIGNED", "DOUBLE UNSIGNED")) {
+            val cell = decodeJdbcValue(fakeResultSet(2.5), 1, floatType)
+            val floatCell = assertIs<ResultCell.FloatCell>(cell, floatType)
+            assertEquals(2.5, floatCell.value, floatType)
+        }
+
+        val decimalRs =
+            Proxy.newProxyInstance(
+                ResultSet::class.java.classLoader,
+                arrayOf(ResultSet::class.java),
+            ) { _, method, _ ->
+                when (method.name) {
+                    "getObject" -> BigDecimal("0.00000001")
+                    "getString" -> "0.00000001"
+                    "wasNull" -> false
+                    else -> throw UnsupportedOperationException(method.name)
+                }
+            } as ResultSet
+        val decimalCell =
+            assertIs<ResultCell.TextCell>(decodeJdbcValue(decimalRs, 1, "DECIMAL(10,8) UNSIGNED"))
+        assertEquals("0.00000001", decimalCell.value.text)
+    }
+
+    @Test
+    fun unavailablePlanFromErrorFollowsNextExceptionAndSurvivesCycles() {
+        val nextTimeout =
+            SQLException("Outer", "HY000").apply {
+                setNextException(
+                    SQLException("canceling statement due to statement timeout", "57014"),
+                )
+            }
+        assertEquals(
+            PlanUnavailableReason.TimedOut,
+            unavailablePlanFromError(nextTimeout).reasonCode,
+        )
+
+        val nextConnect =
+            SQLException("Outer", "HY000").apply {
+                setNextException(SQLTransientConnectionException("connect timed out"))
+            }
+        assertEquals(
+            PlanUnavailableReason.ConnectionFailure,
+            unavailablePlanFromError(nextConnect).reasonCode,
+        )
+
+        val a = SQLException("a")
+        val b = SQLException("b", a)
+        a.initCause(b)
+        assertEquals(PlanUnavailableReason.ExecutionFailure, unavailablePlanFromError(a).reasonCode)
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun awaitIntrospectMapsTimeoutToConnectionFailedException() = runTest {
+        assertFailsWith<ConnectionFailedException> { awaitIntrospect(50L) { awaitCancellation() } }
+    }
+
+    @Test
+    fun oracleEncodeConnectQueryValueEncodesNonAsciiUtf8WithoutSignExtension() {
+        assertEquals(
+            "/Users/Ren%C3%A9/wallet",
+            OracleAdapter.encodeConnectQueryValue("/Users/René/wallet"),
+        )
+    }
+
+    @Test
+    fun applyMssqlSslStripsIpv6BracketsInHostNameInCertificate() {
+        val props =
+            createDataSourceConfig(
+                    connection(Dialect.Mssql, 1433, TransportSecurityMode.VerifyIdentity)
+                        .copy(host = "[::1]"),
+                    "pw",
+                )
+                .dataSourceProperties
+        assertEquals("::1", props.getProperty("hostNameInCertificate"))
     }
 
     private fun mysqlConnection(mode: TransportSecurityMode) =

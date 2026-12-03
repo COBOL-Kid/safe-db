@@ -5,6 +5,42 @@ import java.math.MathContext
 
 data class FormulaResult(val value: BigDecimal?, val error: String? = null)
 
+fun validatePivotMeasureFormula(
+    measureAlias: String,
+    formula: String,
+    measures: List<PivotMeasure>,
+): String? {
+    if (formula.isBlank()) return "Formula cannot be blank"
+    val allAliases =
+        measures.associate { it.alias to BigDecimal.ONE } + (measureAlias to BigDecimal.ONE)
+    evaluatePivotFormula(formula, allAliases).error?.let {
+        return it
+    }
+    val references = formulaReferences(formula)
+    if (measureAlias in references) {
+        return "Formula cannot reference [$measureAlias]"
+    }
+    val formulaByAlias = measures.associate { it.alias to it.formula }
+    fun dependsOnTarget(start: String): Boolean {
+        val visited = mutableSetOf<String>()
+        val stack = ArrayDeque<String>()
+        stack.addLast(start)
+        while (stack.isNotEmpty()) {
+            val current = stack.removeLast()
+            if (current == measureAlias) return true
+            if (!visited.add(current)) continue
+            val expr = formulaByAlias[current] ?: continue
+            formulaReferences(expr).forEach(stack::addLast)
+        }
+        return false
+    }
+    val cyclicRef = references.firstOrNull(::dependsOnTarget)
+    if (cyclicRef != null) {
+        return "Formula creates a circular reference via [$cyclicRef]"
+    }
+    return null
+}
+
 fun evaluatePivotFormula(
     formula: String,
     values: Map<String, BigDecimal?>,

@@ -8,34 +8,25 @@ import com.safedb.model.IndexCapabilities
 import com.safedb.model.QueryResult
 import com.safedb.model.Schema
 import com.safedb.model.SortDirection
+import com.safedb.model.isAsciiConnectChar
+import com.safedb.model.isValidIpv6HostLiteral
 import com.zaxxer.hikari.HikariDataSource
 import java.util.UUID
 
 internal fun oracleEncodeConnectQueryValue(value: String): String =
     buildString(value.length) {
         for (byte in value.toByteArray()) {
-            val ch = byte.toInt().toChar()
-            if (isSafeOracleConnectChar(ch)) append(ch) else append("%${"%02X".format(byte)}")
+            val unsigned = byte.toInt() and 0xFF
+            val ch = unsigned.toChar()
+            if (unsigned < 0x80 && isSafeOracleConnectChar(ch)) {
+                append(ch)
+            } else {
+                append("%${"%02X".format(unsigned)}")
+            }
         }
     }
 
-private fun isSafeOracleConnectChar(ch: Char): Boolean = ch.isLetterOrDigit() || ch in "-_./"
-
-private fun isOracleConnectChar(ch: Char): Boolean =
-    ch in 'A'..'Z' || ch in 'a'..'z' || ch in '0'..'9' || ch == '.' || ch == '-' || ch == '_'
-
-private fun isOracleIpv6Host(field: String): Boolean {
-    val candidate =
-        if (field.startsWith('[') && field.endsWith(']')) {
-            field.substring(1, field.length - 1)
-        } else {
-            field
-        }
-    return ':' in candidate &&
-        candidate.all {
-            it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F' || it == ':' || it == '.'
-        }
-}
+private fun isSafeOracleConnectChar(ch: Char): Boolean = isAsciiConnectChar(ch) || ch == '/'
 
 internal fun oracleValidateConnectField(
     field: String,
@@ -43,8 +34,8 @@ internal fun oracleValidateConnectField(
     allowIpv6: Boolean = label.equals("Host", ignoreCase = true),
 ): Result<Unit> {
     if (field.isEmpty()) return Result.failure(IllegalArgumentException("$label must not be empty"))
-    if (allowIpv6 && isOracleIpv6Host(field)) return Result.success(Unit)
-    if (field.any { !isOracleConnectChar(it) }) {
+    if (allowIpv6 && isValidIpv6HostLiteral(field)) return Result.success(Unit)
+    if (field.any { !isAsciiConnectChar(it) }) {
         return Result.failure(IllegalArgumentException("$label contains invalid characters"))
     }
     return Result.success(Unit)

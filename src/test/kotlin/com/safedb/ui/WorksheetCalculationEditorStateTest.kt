@@ -1,5 +1,7 @@
 package com.safedb.ui
 
+import com.safedb.explore.NumberFormatKind
+import com.safedb.explore.PivotNumberFormat
 import com.safedb.explore.WorksheetAggregateFn
 import com.safedb.explore.WorksheetCalculation
 import com.safedb.explore.WorksheetConfig
@@ -279,5 +281,89 @@ class WorksheetCalculationEditorStateTest {
         assertEquals(WorksheetAggregateFn.Count, updated.fn)
         assertNull(updated.sourceColumn)
         assertNull(updated.groupColumn)
+    }
+
+    @Test
+    fun windowSourceCalculationOptionsFilterByGrainAndEditorPreservesNumberFormatDetails() {
+        val rf = WorksheetCalculation.RowFormula("rf1", "Net", "[amount] - 1")
+        val agg =
+            WorksheetCalculation.Aggregate(
+                "agg1",
+                "Sum amount",
+                WorksheetAggregateFn.Sum,
+                "amount",
+            )
+        val gf = WorksheetCalculation.GroupFormula("gf1", "Double sum", "[Sum amount] * 2")
+        val wDetail =
+            WorksheetCalculation.Window(
+                id = "w_det",
+                label = "Detail win",
+                fn = WorksheetWindowFn.RunningTotal,
+                source = WorksheetValueRef.Column("amount"),
+                grain = WorksheetGrain.DetailRows,
+            )
+        val wGroup =
+            WorksheetCalculation.Window(
+                id = "w_grp",
+                label = "Group win",
+                fn = WorksheetWindowFn.RunningTotal,
+                source = WorksheetValueRef.Calculation("agg1"),
+                grain = WorksheetGrain.GroupRows,
+            )
+        val all = listOf(rf, agg, gf, wDetail, wGroup)
+
+        assertEquals(
+            listOf("rf1", "w_det"),
+            windowSourceCalculationOptions(all, "target", WorksheetGrain.DetailRows),
+        )
+        assertEquals(
+            listOf("agg1", "gf1", "w_grp"),
+            windowSourceCalculationOptions(all, "target", WorksheetGrain.GroupRows),
+        )
+
+        val customFormat =
+            PivotNumberFormat(
+                kind = NumberFormatKind.Currency,
+                decimals = 3,
+                thousandsSeparator = false,
+                currencyCode = "EUR",
+            )
+        val existing =
+            WorksheetCalculation.RowFormula(
+                id = "rf_fmt",
+                label = "Net EUR",
+                formula = "[amount] * 2",
+                numberFormat = customFormat,
+            )
+        val sample =
+            QueryResult(
+                columns = listOf(ResultColumn("amount", "decimal")),
+                rows = emptyList(),
+                rowCount = 0,
+                truncated = false,
+                warnings = emptyList(),
+            )
+        var saved: WorksheetCalculation? = null
+        withComposeScene(
+            width = 480,
+            height = 760,
+            content = {
+                SafeDbTheme(isDark = false) {
+                    WorksheetCalculationEditor(
+                        sample = sample,
+                        config = WorksheetConfig(calculations = listOf(existing)),
+                        existing = existing,
+                        onSave = { calc, _ -> saved = calc },
+                        onCancel = {},
+                    )
+                }
+            },
+        ) { scene ->
+            scene.click(scene.requireExact("Apply").boundsInRoot.center)
+            scene.settle()
+        }
+
+        val updated = assertNotNull(saved)
+        assertEquals(customFormat, updated.numberFormat)
     }
 }

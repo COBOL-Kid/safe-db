@@ -59,6 +59,7 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -89,6 +90,7 @@ import com.safedb.explore.displayColumnLabel
 import com.safedb.explore.displayColumnLabels
 import com.safedb.explore.moveWorksheetColumn
 import com.safedb.explore.projectWorksheetTable
+import com.safedb.explore.removeWorksheetCalculation
 import com.safedb.explore.toWorksheetColumnLayout
 import com.safedb.model.QueryResult
 import com.safedb.model.ResultCell
@@ -627,6 +629,7 @@ private fun WorksheetColumnMenu(
                                         .padding(horizontal = 6.dp, vertical = 2.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
+                                val currentColumns by rememberUpdatedState(columns)
                                 Icon(
                                     Icons.Default.DragHandle,
                                     contentDescription = "Drag to reorder ${column.label}",
@@ -637,7 +640,7 @@ private fun WorksheetColumnMenu(
                                                 onDragStart = {
                                                     draggedIndex = index
                                                     draggedLayout =
-                                                        columns.toWorksheetColumnLayout()
+                                                        currentColumns.toWorksheetColumnLayout()
                                                     dragOffset = 0f
                                                 },
                                                 onDragEnd = {
@@ -657,7 +660,7 @@ private fun WorksheetColumnMenu(
                                                         draggedIndex ?: return@detectDragGestures
                                                     while (
                                                         dragOffset >= dragStepPx &&
-                                                            current < columns.lastIndex
+                                                            current < currentColumns.lastIndex
                                                     ) {
                                                         draggedLayout =
                                                             moveWorksheetColumn(
@@ -834,18 +837,6 @@ private fun WorksheetActiveFilterChip(
             )
         }
     }
-}
-
-internal fun removeWorksheetCalculation(
-    config: WorksheetConfig,
-    calculation: WorksheetCalculation,
-): WorksheetConfig {
-    val removedRef = WorksheetValueRef.Calculation(calculation.id)
-    return config.copy(
-        calculations = config.calculations - calculation,
-        sorts = config.sorts.filterNot { it.target == removedRef },
-        columnLayout = config.columnLayout.filterNot { it.ref == removedRef },
-    )
 }
 
 internal fun worksheetFilterSummary(filter: WorksheetFilter, columnLabel: String): String =

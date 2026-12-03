@@ -142,6 +142,19 @@ fun Canvas(
     modifier: Modifier = Modifier,
 ) {
     var gesture by remember { mutableStateOf<CanvasGesture?>(null) }
+    val tableAliases = queryViewModel.canvasTables.mapTo(hashSetOf()) { it.alias }
+    LaunchedEffect(tableAliases) {
+        val activeAlias =
+            when (val currentGesture = gesture) {
+                is CanvasGesture.TableMove -> currentGesture.alias
+                is CanvasGesture.TableResize -> currentGesture.alias
+                is CanvasGesture.JoinDrag -> currentGesture.state.sourceAlias
+                null -> null
+            }
+        if (activeAlias != null && activeAlias !in tableAliases) {
+            gesture = null
+        }
+    }
     var joinLineHovered by remember { mutableStateOf(false) }
     var viewport by remember { mutableStateOf(IntSize.Zero) }
     var horizontalScrollbarBounds by remember { mutableStateOf<Rect?>(null) }
@@ -775,8 +788,8 @@ fun Canvas(
                                     if (current != null) {
                                         queryViewModel.resizeTable(
                                             canvasTable.alias,
-                                            current.width + delta.x,
-                                            current.height + delta.y,
+                                            current.width + delta.x / density.density,
+                                            current.height + delta.y / density.density,
                                         )
                                     }
                                 }

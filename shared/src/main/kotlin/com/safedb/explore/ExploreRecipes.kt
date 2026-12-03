@@ -1,8 +1,48 @@
 package com.safedb.explore
 
+import com.safedb.model.ColumnCategory
 import com.safedb.model.QueryResult
 import com.safedb.model.QuerySpec
 import com.safedb.model.ResultColumn
+import com.safedb.model.TableRef
+import com.safedb.model.classifyColumn
+
+internal fun caseAlignedLabelTables(
+    columns: List<ResultColumn>,
+    tables: List<TableRef>,
+): List<TableRef> = tables.map { table ->
+    val prefix = "${table.alias}__"
+    if (columns.any { it.name.startsWith(prefix) }) {
+        table
+    } else {
+        val matchedAlias =
+            columns
+                .firstOrNull {
+                    it.name.length > prefix.length && it.name.startsWith(prefix, ignoreCase = true)
+                }
+                ?.name
+                ?.substring(0, table.alias.length)
+        if (matchedAlias != null) table.copy(alias = matchedAlias) else table
+    }
+}
+
+internal fun resolveColumnSourceTable(columnName: String, tables: List<TableRef>): String? {
+    val matchedAlias =
+        aliasPrefixOf(
+            columnName,
+            caseAlignedLabelTables(listOf(ResultColumn(columnName, "")), tables),
+        )
+    if (matchedAlias != null) {
+        return tables.firstOrNull { it.alias.equals(matchedAlias, ignoreCase = true) }?.name
+    }
+    return if ("__" !in columnName) {
+        tables.singleOrNull()?.name
+    } else {
+        val prefix = columnName.substringBefore("__", missingDelimiterValue = "")
+        val byPrefix = tables.firstOrNull { it.alias.equals(prefix, ignoreCase = true) }?.name
+        byPrefix ?: tables.singleOrNull()?.name
+    }
+}
 
 fun resolveRecipeFields(
     recipe: ExploreRecipe,
@@ -10,36 +50,15 @@ fun resolveRecipeFields(
     spec: QuerySpec,
     manual: Map<String, String> = emptyMap(),
 ): RecipeFieldMapping {
-    val labelTables =
-        spec.tables.map { table ->
-            val prefix = "${table.alias}__"
-            if (sample.columns.any { it.name.startsWith(prefix) }) {
-                table
-            } else {
-                val matchedAlias =
-                    sample.columns
-                        .firstOrNull {
-                            it.name.length > prefix.length &&
-                                it.name.startsWith(prefix, ignoreCase = true)
-                        }
-                        ?.name
-                        ?.substring(0, table.alias.length)
-                if (matchedAlias != null) table.copy(alias = matchedAlias) else table
-            }
-        }
+    val labelTables = caseAlignedLabelTables(sample.columns, spec.tables)
     val labels = displayColumnLabels(sample.columns, labelTables)
-    val tableByAlias = spec.tables.associate { it.alias.lowercase() to it.name }
-    val singleTable = spec.tables.singleOrNull()?.name
     val candidates =
         sample.columns.map { column ->
-            val alias = column.name.substringBefore("__", missingDelimiterValue = "")
-            val sourceTable =
-                tableByAlias[alias.lowercase()] ?: singleTable?.takeIf { alias.isEmpty() }
             RecipeField(
                 column = column.name,
                 label = labels[column.name] ?: displayColumnLabel(column.name),
                 dataType = column.dataType,
-                sourceTable = sourceTable,
+                sourceTable = resolveColumnSourceTable(column.name, spec.tables),
             )
         }
     val resolved = linkedMapOf<String, String>()
@@ -126,7 +145,12 @@ fun remapRecipe(recipe: ExploreRecipe, mapping: Map<String, String>): ExploreRec
             recipe.visualization?.mapColumnReferences { column -> mapping[column] ?: column },
         requiredFields =
             recipe.requiredFields.map { field ->
-                field.copy(column = mapping[field.column] ?: field.column)
+                val nextColumn = mapping[field.column] ?: field.column
+                if (nextColumn != field.column) {
+                    field.copy(column = nextColumn, sourceTable = null)
+                } else {
+                    field
+                }
             },
     )
 }
@@ -257,20 +281,18 @@ private fun mapFormulaReferences(formula: String, transform: (String) -> String)
         "[${transform(reference)}]"
     }
 
-private fun isNumericDataType(raw: String): Boolean =
-    listOf("int", "decimal", "numeric", "number", "real", "double", "float", "money")
-        .any(raw.lowercase()::contains)
-
-private fun dataTypeFamily(raw: String): String {
-    val type = raw.lowercase()
-    return when {
-        isNumericDataType(raw) -> "number"
-        listOf("date", "time").any(type::contains) -> "temporal"
-        listOf("bool", "bit").any(type::contains) -> "boolean"
-        listOf("binary", "blob", "byte", "varbinary").any(type::contains) -> "binary"
-        else -> "text"
+private fun dataTypeFamily(raw: String): String =
+    when (classifyColumn(raw)) {
+        ColumnCategory.Integer,
+        ColumnCategory.Decimal -> "number"
+        ColumnCategory.Date,
+        ColumnCategory.DateTime -> "temporal"
+        ColumnCategory.Bool -> "boolean"
+        ColumnCategory.Binary -> "binary"
+        ColumnCategory.Json,
+        ColumnCategory.Text,
+        ColumnCategory.Other -> "text"
     }
-}
 
 fun recipeCandidateColumns(field: RecipeField, columns: List<ResultColumn>): List<ResultColumn> =
     columns.filter {

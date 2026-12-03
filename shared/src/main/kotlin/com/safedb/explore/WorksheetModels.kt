@@ -346,6 +346,18 @@ fun ExploreConfig.withoutTransientState(): ExploreConfig =
 fun WorksheetConfig.withoutTransientState(): WorksheetConfig =
     copy(collapsedGroupPaths = emptySet())
 
+fun removeWorksheetCalculation(
+    config: WorksheetConfig,
+    calculation: WorksheetCalculation,
+): WorksheetConfig {
+    val removedRef = WorksheetValueRef.Calculation(calculation.id)
+    return config.copy(
+        calculations = config.calculations - calculation,
+        sorts = config.sorts.filterNot { it.target == removedRef },
+        columnLayout = config.columnLayout.filterNot { it.ref == removedRef },
+    )
+}
+
 fun recipeFields(
     sample: QueryResult,
     spec: QuerySpec,
@@ -354,18 +366,17 @@ fun recipeFields(
     visualization: VisualizationConfig? = null,
 ): List<RecipeField> {
     val referenced = recipeColumnReferences(pivot, worksheet, visualization)
-    val labels = displayColumnLabels(sample.columns, spec.tables)
-    val uniqueSampleLabels = uniqueSampleDisplayLabels(sample.columns, labels, spec.tables)
-    val tableByAlias = spec.tables.associate { it.alias to it.name }
+    val labelTables = caseAlignedLabelTables(sample.columns, spec.tables)
+    val labels = displayColumnLabels(sample.columns, labelTables)
+    val uniqueSampleLabels = uniqueSampleDisplayLabels(sample.columns, labels, labelTables)
     return sample.columns
         .filter { it.name in referenced || uniqueSampleLabels[it.name] in referenced }
         .map { column ->
-            val alias = column.name.substringBefore("__", missingDelimiterValue = "")
             RecipeField(
                 column = column.name,
                 label = labels[column.name] ?: displayColumnLabel(column.name),
                 dataType = column.dataType,
-                sourceTable = tableByAlias[alias],
+                sourceTable = resolveColumnSourceTable(column.name, spec.tables),
             )
         }
 }

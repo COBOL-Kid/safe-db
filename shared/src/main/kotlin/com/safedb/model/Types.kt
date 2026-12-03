@@ -223,17 +223,28 @@ fun validateDriverProperties(dialect: Dialect, properties: List<DriverProperty>)
 private val INVALID_HOST_CHARS = setOf(';', '/', '?', '#', '@', '=', '&', ',', '\\', '{', '}')
 private val INVALID_DATABASE_CHARS = setOf(';', '/', '?', '#', '@', '=', '&', '\\', '{', '}')
 
-private fun isOracleServiceChar(ch: Char): Boolean =
+internal fun isAsciiConnectChar(ch: Char): Boolean =
     ch in 'A'..'Z' || ch in 'a'..'z' || ch in '0'..'9' || ch == '.' || ch == '-' || ch == '_'
 
-private fun isOracleIpv6Literal(host: String): Boolean {
+internal fun stripHostBrackets(host: String): String =
+    if (host.startsWith('[') && host.endsWith(']')) host.substring(1, host.length - 1) else host
+
+internal fun isValidIpv6HostLiteral(host: String): Boolean {
+    val hasOpen = '[' in host
+    val hasClose = ']' in host
     val candidate =
-        if (host.startsWith('[') && host.endsWith(']')) {
-            host.substring(1, host.length - 1)
-        } else {
-            host
+        when {
+            hasOpen && hasClose ->
+                if (host.startsWith('[') && host.endsWith(']')) {
+                    host.substring(1, host.length - 1)
+                } else {
+                    return false
+                }
+            hasOpen || hasClose -> return false
+            else -> host
         }
-    return ':' in candidate &&
+    return candidate.count { it == ':' } >= 2 &&
+        candidate.any { it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F' } &&
         candidate.all {
             it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F' || it == ':' || it == '.'
         }
@@ -254,13 +265,14 @@ data class ConnectionDef(
     @SerialName("driver_properties") val driverProperties: List<DriverProperty> = emptyList(),
 ) {
     fun credentialFingerprint(): String {
+        val canonicalHost = stripHostBrackets(host.trim())
         val material =
             if (driverProperties.isEmpty()) {
                 Json.encodeToString(
                     LegacyFingerprintMaterial.serializer(),
                     LegacyFingerprintMaterial(
                         dialect,
-                        host,
+                        canonicalHost,
                         port,
                         database,
                         username,
@@ -278,7 +290,7 @@ data class ConnectionDef(
                     DriverPropertyFingerprintMaterial.serializer(),
                     DriverPropertyFingerprintMaterial(
                         dialect,
-                        host,
+                        canonicalHost,
                         port,
                         database,
                         username,
@@ -316,10 +328,13 @@ data class ConnectionDef(
                 ),
             )
         }
+        if ((':' in host || '[' in host || ']' in host) && !isValidIpv6HostLiteral(host)) {
+            return Result.failure(IllegalArgumentException("Host contains invalid characters"))
+        }
         if (
             dialect == Dialect.Oracle &&
-                !isOracleIpv6Literal(host) &&
-                host.any { !isOracleServiceChar(it) }
+                !isValidIpv6HostLiteral(host) &&
+                host.any { !isAsciiConnectChar(it) }
         ) {
             return Result.failure(IllegalArgumentException("Host contains invalid characters"))
         }
@@ -347,7 +362,7 @@ data class ConnectionDef(
                 ),
             )
         }
-        if (dialect == Dialect.Oracle && database.any { !isOracleServiceChar(it) }) {
+        if (dialect == Dialect.Oracle && database.any { !isAsciiConnectChar(it) }) {
             return Result.failure(IllegalArgumentException("Database contains invalid characters"))
         }
         if (username.trim().isEmpty())

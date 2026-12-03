@@ -24,14 +24,17 @@ import com.safedb.explore.PivotGrouping
 import com.safedb.explore.PivotMeasure
 import com.safedb.explore.PivotNumberFormat
 import com.safedb.explore.PivotShowAs
+import com.safedb.explore.RecipeField
 import com.safedb.explore.ShowAsMode
 import com.safedb.explore.SortDir
 import com.safedb.explore.ValueAxis
+import com.safedb.explore.ValueFilterOp
 import com.safedb.explore.VisualizationConfig
 import com.safedb.explore.VisualizationField
 import com.safedb.explore.VisualizationMeasure
 import com.safedb.explore.WorksheetFilterOp
 import com.safedb.explore.applyExplore
+import com.safedb.explore.validatePivotMeasureFormula
 import com.safedb.model.ColumnCategory
 import com.safedb.model.ConnectionDef
 import com.safedb.model.Dialect
@@ -1460,6 +1463,117 @@ class ExploreUiModelTest {
             "",
             recipeCardDescription(baseRecipe.copy(updatedAt = "not-a-timestamp"), nowMs),
         )
+    }
+
+    @Test
+    fun filterDraftIsValidAcceptsTrimmedNumericValues() {
+        val single =
+            FilterDraft(
+                id = "f1",
+                column = "t0__amount",
+                label = "Amount",
+                kind = FilterEditorKind.Value,
+                valueOp = ValueFilterOp.GreaterThan,
+                measureAlias = "sum_amount",
+                text = " 10 ",
+            )
+        assertTrue(single.isValid)
+
+        val between =
+            single.copy(
+                valueOp = ValueFilterOp.Between,
+                text = " 10.5 ",
+                secondText = " 20.5 ",
+            )
+        assertTrue(between.isValid)
+        assertFalse(between.copy(secondText = "   ").isValid)
+
+        val topN =
+            single.copy(
+                kind = FilterEditorKind.TopN,
+                valueOp = ValueFilterOp.Top,
+                count = " 5 ",
+            )
+        assertTrue(topN.isValid)
+        val filter = assertNotNull(topN.toFilter() as? PivotFilter.Value)
+        assertEquals(5, filter.count)
+    }
+
+    @Test
+    fun recipeLibraryDialogMarksUnmappedNonQueryRecipesUnavailable() {
+        val sample =
+            QueryResult(
+                columns = listOf(ResultColumn("status", "varchar")),
+                rows = listOf(listOf(ResultCell.text("pending"))),
+                rowCount = 1,
+                truncated = false,
+                warnings = emptyList(),
+            )
+        val spec =
+            QuerySpec(
+                tables = listOf(TableRef("public", "orders", "t0")),
+                columns = emptyList(),
+                joins = emptyList(),
+                filters = FilterGroup.empty(),
+                limit = 100,
+            )
+        val conn =
+            ConnectionDef(
+                id = "c1",
+                name = "Local",
+                dialect = Dialect.Postgres,
+                host = "localhost",
+                port = 5432,
+                database = "app",
+                username = "reader",
+            )
+        val explore = ExploreViewModel(createExploreSession(conn, spec, sample))
+        val unmappedRecipe =
+            ExploreRecipe(
+                id = "r-unmapped",
+                name = "Broken Non-Query Recipe",
+                createdAt = "1",
+                updatedAt = "1",
+                defaultMode = ExploreMode.Pivot,
+                pivot = ExploreConfig(rowDimensions = listOf(PivotDimension("missing_col"))),
+                requiredFields =
+                    listOf(RecipeField("missing_col", "missing_col", "varchar", "orders")),
+            )
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val recipesVm =
+            RecipesViewModel(
+                object : FakeSafeDbServiceSupport() {},
+                scope,
+                Dispatchers.Unconfined,
+            )
+        var applied = false
+        try {
+            withComposeScene(
+                width = 900,
+                height = 700,
+                content = {
+                    SafeDbTheme(isDark = false) {
+                        RecipeLibraryDialog(
+                            explore = explore,
+                            recipes = listOf(unmappedRecipe),
+                            recipesViewModel = recipesVm,
+                            onApply = { applied = true },
+                            onDismiss = {},
+                        )
+                    }
+                },
+            ) { scene ->
+                assertNotNull(scene.findContaining("1 field need mapping"))
+                val cardTitle = scene.requireExact("Broken Non-Query Recipe")
+                scene.click(cardTitle.boundsInRoot.center)
+                scene.settle()
+
+                assertFalse(applied)
+                assertNull(scene.findContaining("Map recipe fields"))
+            }
+        } finally {
+            scope.cancel()
+        }
     }
 
     private fun chartSwitchFields(): List<ExploreFieldOption> =

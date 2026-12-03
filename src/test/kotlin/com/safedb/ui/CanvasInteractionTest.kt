@@ -741,6 +741,32 @@ class CanvasInteractionTest {
                 )
             }
     }
+
+    @Test
+    fun resizingTableDividesPointerDeltaByDisplayDensity() {
+        val viewModel =
+            QueryViewModel(CanvasInteractionService, CoroutineScope(Dispatchers.Unconfined)).apply {
+                addTable(indexedTable("orders", "customer_id"))
+            }
+        val initial = viewModel.canvasTables.single()
+        val initialWidth = initial.width
+        val initialHeight = initial.height
+
+        ImageComposeScene(width = 900, height = 700, density = Density(2f)) {
+                SafeDbTheme(isDark = false) { Canvas(viewModel) }
+            }
+            .use { scene ->
+                scene.render(0L)
+                val resizeHandle = scene.requireExact("Resize table")
+                val start = resizeHandle.boundsInRoot.center
+                scene.drag(start, start + Offset(40f, 20f))
+                scene.render(40_000_000L)
+            }
+
+        val updated = viewModel.canvasTables.single()
+        assertEquals(initialWidth + 20f, updated.width, 1.5f)
+        assertEquals(initialHeight + 10f, updated.height, 1.5f)
+    }
 }
 
 private fun suggestedJoinViewModel(): QueryViewModel =
