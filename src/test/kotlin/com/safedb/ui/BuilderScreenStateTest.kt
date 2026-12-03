@@ -854,4 +854,105 @@ class BuilderScreenStateTest {
             resolveAcceptedTextFieldValue(TextFieldValue("1,", TextRange(2)), "1"),
         )
     }
+
+    @Test
+    fun applyInListEditReusesOrConsumesImmediatelyFollowingBlankChip() {
+        val withTrailingBlank =
+            listOf(FilterLiteral(LiteralKind.Int, "5"), FilterLiteral(LiteralKind.Int, ""))
+
+        // Trailing comma reuses the adjacent blank chip and sets pendingSplit to it.
+        val firstComma =
+            applyInListEdit(
+                withTrailingBlank,
+                0,
+                "5,",
+                splitOnComma = true,
+                pendingSplit = null,
+            )
+        assertEquals(listOf("5", ""), firstComma.literals.map { it.text })
+        assertEquals(PendingInListSplit(0, "5", 1), firstComma.pendingSplit)
+
+        // Focus-transferred typing of ",6,7" into chip 0 leaves no trailing blank chip.
+        var transferred =
+            applyInListEdit(
+                withTrailingBlank,
+                0,
+                "5,",
+                splitOnComma = true,
+                pendingSplit = null,
+            )
+        transferred =
+            applyInListEdit(
+                transferred.literals,
+                1,
+                "6,",
+                splitOnComma = true,
+                pendingSplit = null,
+            )
+        transferred =
+            applyInListEdit(
+                transferred.literals,
+                2,
+                "7",
+                splitOnComma = true,
+                pendingSplit = null,
+            )
+        assertEquals(listOf("5", "6", "7"), transferred.literals.map { it.text })
+
+        // Fast-burst forwarding of ",6,7" from chip 0 also leaves no trailing blank chip.
+        var burstLiterals = withTrailingBlank
+        var burstPending: PendingInListSplit? = null
+        var fieldTextAt0 = "5"
+        for (ch in ",6,7") {
+            val result =
+                applyInListEdit(
+                    literals = burstLiterals,
+                    index = 0,
+                    text = fieldTextAt0 + ch,
+                    splitOnComma = true,
+                    pendingSplit = burstPending,
+                )
+            burstLiterals = result.literals
+            burstPending = result.pendingSplit
+            fieldTextAt0 = result.literals[0].text
+        }
+        assertEquals(listOf("5", "6", "7"), burstLiterals.map { it.text })
+
+        // Pasting "5,6,7" into chip 0 consumes the immediately-following blank chip.
+        val pasted =
+            applyInListInput(
+                withTrailingBlank,
+                0,
+                "5,6,7",
+                splitOnComma = true,
+            )
+        assertEquals(listOf("5", "6", "7"), pasted.map { it.text })
+
+        // When the next chip is non-blank, a trailing comma still inserts a blank chip before it.
+        val withNonBlankNext =
+            listOf(FilterLiteral(LiteralKind.Int, "5"), FilterLiteral(LiteralKind.Int, "8"))
+        val insertedBefore =
+            applyInListEdit(
+                withNonBlankNext,
+                0,
+                "5,",
+                splitOnComma = true,
+                pendingSplit = null,
+            )
+        assertEquals(listOf("5", "", "8"), insertedBefore.literals.map { it.text })
+        assertEquals(PendingInListSplit(0, "5", 1), insertedBefore.pendingSplit)
+
+        // Respect maxSize when reusing a blank chip.
+        val capped =
+            applyInListEdit(
+                withTrailingBlank,
+                0,
+                "5,6,",
+                splitOnComma = true,
+                pendingSplit = null,
+                maxSize = 2,
+            )
+        assertEquals(listOf("5", "6"), capped.literals.map { it.text })
+        assertEquals(null, capped.pendingSplit)
+    }
 }

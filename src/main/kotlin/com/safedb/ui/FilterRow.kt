@@ -83,6 +83,19 @@ private fun extractForwardedText(text: String, sourceText: String): String? =
         else -> null
     }
 
+private fun resolveSplitTargetIndex(
+    items: List<FilterLiteral>,
+    editIndex: Int,
+    text: String,
+    splitOnComma: Boolean,
+): Int? {
+    if (!splitOnComma || !text.trimEnd().endsWith(',')) return null
+    val partCount = text.split(',').count { it.trim().isNotEmpty() }
+    if (partCount == 0) return null
+    val targetIndex = editIndex + partCount
+    return targetIndex.takeIf { it in items.indices && items[it].text.isBlank() }
+}
+
 internal fun applyInListEdit(
     literals: List<FilterLiteral>,
     index: Int,
@@ -109,11 +122,8 @@ internal fun applyInListEdit(
                     maxSize = maxSize,
                 )
             val nextTarget =
-                if (items.size > literals.size && combined.trimEnd().endsWith(',')) {
-                    (targetIndex + (items.size - literals.size)).coerceAtMost(items.lastIndex)
-                } else {
-                    targetIndex
-                }
+                resolveSplitTargetIndex(items, targetIndex, combined, splitOnComma)
+                    ?: targetIndex.coerceAtMost(items.lastIndex)
             return InListEditResult(
                 literals = items,
                 pendingSplit = pendingSplit.copy(targetIndex = nextTarget),
@@ -129,14 +139,12 @@ internal fun applyInListEdit(
             maxSize = maxSize,
         )
     val nextPending =
-        if (items.size > literals.size && text.trimEnd().endsWith(',')) {
+        resolveSplitTargetIndex(items, index, text, splitOnComma)?.let { target ->
             PendingInListSplit(
                 sourceIndex = index,
                 sourceText = items.getOrNull(index)?.text.orEmpty(),
-                targetIndex = (index + (items.size - literals.size)).coerceAtMost(items.lastIndex),
+                targetIndex = target,
             )
-        } else {
-            null
         }
     return InListEditResult(literals = items, pendingSplit = nextPending)
 }
@@ -162,15 +170,26 @@ internal fun applyInListInput(
     }
     val trailingComma = text.trimEnd().endsWith(',')
     val parts = text.split(',').map { it.trim() }.filter { it.isNotEmpty() }
+    val hasFollowingBlank = literals.getOrNull(index + 1)?.text?.isBlank() == true
+    val reuseFollowingBlank = hasFollowingBlank && parts.isNotEmpty() && trailingComma
+    val consumeFollowingBlank =
+        hasFollowingBlank && parts.isNotEmpty() && !trailingComma && parts.size > 1
     val replacement =
         when {
             parts.isEmpty() -> listOf(FilterLiteral(targetKind, ""))
-            trailingComma ->
+            trailingComma && !hasFollowingBlank ->
                 parts.map { FilterLiteral(targetKind, it) } + FilterLiteral(targetKind, "")
             else -> parts.map { FilterLiteral(targetKind, it) }
         }
     val combined = buildList {
-        literals.forEachIndexed { i, lit -> if (i == index) addAll(replacement) else add(lit) }
+        literals.forEachIndexed { i, lit ->
+            when {
+                i == index -> addAll(replacement)
+                consumeFollowingBlank && i == index + 1 -> Unit
+                reuseFollowingBlank && i == index + 1 -> add(lit.copy(text = ""))
+                else -> add(lit)
+            }
+        }
     }
     return combined.take(maxSize)
 }
@@ -373,6 +392,8 @@ fun FilterRow(
                         remember(filter.id, filter.column, filter.op) {
                             mutableStateOf<PendingInListSplit?>(null)
                         }
+                    var pendingFocusIndex by
+                        remember(filter.id, filter.column, filter.op) { mutableStateOf<Int?>(null) }
                     if (
                         session.pendingSplit != null &&
                             session.pendingSplit?.targetIndex !in currentLiterals.indices
@@ -380,12 +401,17 @@ fun FilterRow(
                         session.pendingSplit = null
                         pendingSplitState = null
                     }
+                    if (
+                        pendingFocusIndex != null && pendingFocusIndex !in currentLiterals.indices
+                    ) {
+                        pendingFocusIndex = null
+                    }
                     val listItemFocusRequester =
                         remember(filter.id, filter.column, filter.op) { FocusRequester() }
-                    val pendingTargetIndex = pendingSplitState?.targetIndex
-                    if (pendingTargetIndex != null) {
-                        LaunchedEffect(pendingTargetIndex, currentLiterals.size) {
-                            if (pendingTargetIndex in currentLiterals.indices) {
+                    val focusTargetIndex = pendingSplitState?.targetIndex ?: pendingFocusIndex
+                    if (focusTargetIndex != null) {
+                        LaunchedEffect(focusTargetIndex, currentLiterals.size) {
+                            if (focusTargetIndex in currentLiterals.indices) {
                                 listItemFocusRequester.requestFocus()
                             }
                         }
@@ -398,6 +424,7 @@ fun FilterRow(
                                 value = literal.text,
                                 onValueChange = {},
                                 onTextChange = { text ->
+                                    pendingFocusIndex = null
                                     val result =
                                         applyInListEdit(
                                             literals = session.literals,
@@ -421,15 +448,18 @@ fun FilterRow(
                                     "Filter value ${index + 1} for ${filter.column}",
                                 focusRequester =
                                     when {
-                                        pendingTargetIndex == index -> listItemFocusRequester
+                                        focusTargetIndex == index -> listItemFocusRequester
                                         shouldFocusValue && index == 0 -> valueFocusRequester
                                         else -> null
                                     },
-                                focusAtEnd = pendingTargetIndex == index,
+                                focusAtEnd = focusTargetIndex == index,
                                 onFocusGained = {
                                     if (session.pendingSplit?.targetIndex == index) {
                                         session.pendingSplit = null
                                         pendingSplitState = null
+                                    }
+                                    if (pendingFocusIndex == index) {
+                                        pendingFocusIndex = null
                                     }
                                 },
                             )
@@ -441,6 +471,7 @@ fun FilterRow(
                                     onClick = {
                                         session.pendingSplit = null
                                         pendingSplitState = null
+                                        pendingFocusIndex = null
                                         val items =
                                             listValue.literals.filterIndexed { i, _ -> i != index }
                                         session.literals = items
@@ -462,6 +493,7 @@ fun FilterRow(
                                 val kind = current.firstOrNull()?.kind ?: LiteralKind.Text
                                 val items = current + FilterLiteral(kind, "")
                                 session.literals = items
+                                pendingFocusIndex = items.lastIndex
                                 update(filter.copy(value = FilterValue.ListValue(items)))
                             }
                         },
