@@ -519,52 +519,58 @@ class CanvasInteractionTest {
 
     @Test
     fun clickingEmptyCanvasCancelsArmedClickToJoinWhileClickingTargetCompletesIt() {
-        val viewModel =
-            QueryViewModel(CanvasInteractionService, CoroutineScope(Dispatchers.Unconfined))
-        viewModel.addTable(indexedTable("orders", "customer_id"))
-        viewModel.addTable(indexedTable("customers", "id"))
-        viewModel.moveTable("t1", 360f, 0f)
+        onUiThread {
+            val viewModel =
+                QueryViewModel(CanvasInteractionService, CoroutineScope(Dispatchers.Unconfined))
+            viewModel.addTable(indexedTable("orders", "customer_id"))
+            viewModel.addTable(indexedTable("customers", "id"))
+            viewModel.moveTable("t1", 360f, 0f)
 
-        ImageComposeScene(width = 800, height = 500, density = Density(1f)) {
-                SafeDbTheme(isDark = false) { Canvas(viewModel) }
-            }
-            .use { scene ->
-                scene.render(0L)
-                scene.click(
-                    scene
-                        .requireExact(joinActionDescription("customer_id", selectingTarget = false))
-                        .boundsInRoot
-                        .center,
-                )
-                scene.render(100_000_000L)
-                scene.requireExact(joinActionDescription("id", selectingTarget = true))
+            ImageComposeScene(width = 800, height = 500, density = Density(1f)) {
+                    SafeDbTheme(isDark = false) { Canvas(viewModel) }
+                }
+                .use { scene ->
+                    scene.render(0L)
+                    scene.click(
+                        scene
+                            .requireExact(
+                                joinActionDescription("customer_id", selectingTarget = false),
+                            )
+                            .boundsInRoot
+                            .center,
+                    )
+                    scene.render(100_000_000L)
+                    scene.requireExact(joinActionDescription("id", selectingTarget = true))
 
-                // Click empty canvas space well below both tables.
-                scene.click(700f, 380f)
-                scene.render(200_000_000L)
-                scene.requireExact(joinActionDescription("id", selectingTarget = false))
-                assertTrue(viewModel.joins.isEmpty())
+                    // Click empty canvas space well below both tables.
+                    scene.click(700f, 380f)
+                    scene.render(200_000_000L)
+                    scene.requireExact(joinActionDescription("id", selectingTarget = false))
+                    assertTrue(viewModel.joins.isEmpty())
 
-                // Re-arm and click target column to verify target click still completes join.
-                scene.click(
-                    scene
-                        .requireExact(joinActionDescription("customer_id", selectingTarget = false))
-                        .boundsInRoot
-                        .center,
-                )
-                scene.render(300_000_000L)
-                scene.click(
-                    scene
-                        .requireExact(joinActionDescription("id", selectingTarget = true))
-                        .boundsInRoot
-                        .center,
-                )
-                scene.render(400_000_000L)
-            }
+                    // Re-arm and click target column to verify target click still completes join.
+                    scene.click(
+                        scene
+                            .requireExact(
+                                joinActionDescription("customer_id", selectingTarget = false),
+                            )
+                            .boundsInRoot
+                            .center,
+                    )
+                    scene.render(300_000_000L)
+                    scene.click(
+                        scene
+                            .requireExact(joinActionDescription("id", selectingTarget = true))
+                            .boundsInRoot
+                            .center,
+                    )
+                    scene.render(400_000_000L)
+                }
 
-        assertEquals(1, viewModel.joins.size)
-        assertEquals("customer_id", viewModel.joins.single().leftColumn)
-        assertEquals("id", viewModel.joins.single().rightColumn)
+            assertEquals(1, viewModel.joins.size)
+            assertEquals("customer_id", viewModel.joins.single().leftColumn)
+            assertEquals("id", viewModel.joins.single().rightColumn)
+        }
     }
 
     @Test
