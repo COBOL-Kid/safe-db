@@ -156,7 +156,10 @@ internal val DB2_SYSTEM_SCHEMAS =
 
 // z/OS SYSIBM.SYSCOLUMNS.COLTYPE is CHAR(8) and uses these abbreviations.
 internal fun normalizeCatalogTypeName(dataType: String): String =
-    when (val raw = dataType.lowercase().trim().substringBefore('(').trim()) {
+    when (
+        val raw =
+            dataType.lowercase().trim().substringBefore('(').trim().removeSuffix(" unsigned").trim()
+    ) {
         "timestmp",
         "timestz" -> "timestamp"
         "varg" -> "vargraphic"
@@ -177,13 +180,20 @@ fun classifyColumn(dataType: String): ColumnCategory {
         dt in
             setOf(
                 "int",
+                "int2",
+                "int4",
+                "int8",
                 "integer",
                 "smallint",
                 "bigint",
                 "mediumint",
                 "tinyint",
                 "serial",
+                "smallserial",
                 "bigserial",
+                "serial2",
+                "serial4",
+                "serial8",
             ) -> ColumnCategory.Integer
         dt in
             setOf(

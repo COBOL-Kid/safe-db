@@ -1,6 +1,6 @@
 package com.safedb.connection
 
-import com.safedb.adapter.db2JdbcAuthority
+import com.safedb.adapter.jdbcAuthority
 import com.safedb.model.Dialect
 import com.safedb.model.DriverProperty
 import com.safedb.model.TransportSecurity
@@ -10,8 +10,8 @@ import com.safedb.model.isSensitiveDriverPropertyName
 import com.safedb.model.mySqlSslMode
 import com.safedb.model.postgresSslMode
 import com.safedb.model.validateDriverProperties
+import java.io.ByteArrayOutputStream
 import java.net.URI
-import java.net.URLDecoder
 import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
 
@@ -27,6 +27,7 @@ data class ParsedConnection(
     val inferredLocation: DatabaseLocation,
     val warnings: List<String>,
     val sanitizedInput: String,
+    val transportSecurityExplicit: Boolean = false,
 )
 
 class ConnectionStringParseError(message: String) : Exception(message)
@@ -34,6 +35,7 @@ class ConnectionStringParseError(message: String) : Exception(message)
 private data class MutableTransport(
     var mode: TransportSecurityMode,
     var oracleWalletLocation: String? = null,
+    var explicit: Boolean = false,
 )
 
 private fun defaultPortFor(dialect: Dialect): Int =
@@ -106,6 +108,7 @@ private fun baseResult(
         inferredLocation = inferLocation(cleanHost),
         warnings = warnings,
         sanitizedInput = sanitizedInput,
+        transportSecurityExplicit = transport.explicit,
     )
 }
 
@@ -357,13 +360,15 @@ private fun db2Transport(sslConnection: String?, host: String): MutableTransport
     when {
         sslConnection == null ->
             MutableTransport(
-                if (isLocalHost(host)) TransportSecurityMode.Disabled
-                else TransportSecurityMode.VerifyIdentity,
+                mode =
+                    if (isLocalHost(host)) TransportSecurityMode.Disabled
+                    else TransportSecurityMode.VerifyIdentity,
+                explicit = false,
             )
         sslConnection.equals("true", ignoreCase = true) ->
-            MutableTransport(TransportSecurityMode.VerifyIdentity)
+            MutableTransport(TransportSecurityMode.VerifyIdentity, explicit = true)
         sslConnection.equals("false", ignoreCase = true) ->
-            MutableTransport(TransportSecurityMode.Disabled)
+            MutableTransport(TransportSecurityMode.Disabled, explicit = true)
         else -> throw ConnectionStringParseError("Db2 sslConnection must be 'true' or 'false'.")
     }
 
@@ -405,6 +410,7 @@ private fun parseOracle(raw: String): ParsedConnection {
         )
     }
 
+    val transportExplicit = matchesPrefix(rest, "^tcps?:")
     val protocol = if (matchesPrefix(rest, "^tcps:")) "tcps" else "tcp"
     rest = rest.replace(Regex("^tcps?:", RegexOption.IGNORE_CASE), "").replace(Regex("^//"), "")
 
@@ -434,7 +440,12 @@ private fun parseOracle(raw: String): ParsedConnection {
         database = pathnameDatabase(pseudoUrl.rawPath),
         username = decodeComponent(username),
         password = password?.let { decodeComponent(it) },
-        transport = MutableTransport(mode = mode, oracleWalletLocation = walletLocation),
+        transport =
+            MutableTransport(
+                mode = mode,
+                oracleWalletLocation = walletLocation,
+                explicit = transportExplicit,
+            ),
         driverProperties = extracted.properties,
         warnings = warnings + extracted.warnings,
         sanitizedInput = sanitizeOracleInput(raw),
@@ -459,20 +470,66 @@ private fun parseUrl(raw: String, label: String): ParsedUrl {
         } catch (_: Exception) {
             throw ConnectionStringParseError("$label connection string is not a valid URL.")
         }
-    val host = uri.host
+    var host = uri.host
+    var port = uri.port
+    var rawUserInfo = uri.rawUserInfo
     if (host.isNullOrBlank()) {
-        throw ConnectionStringParseError("$label connection string is not a valid URL.")
+        val fallback = parseUnderscoreAuthority(uri.rawAuthority, label)
+        host = fallback.host
+        port = fallback.port
+        rawUserInfo = fallback.rawUserInfo
     }
     return ParsedUrl(
         scheme = uri.scheme.orEmpty(),
         host = host,
-        port = uri.port,
+        port = port,
         rawPath = uri.rawPath.orEmpty(),
-        rawUserInfo = uri.rawUserInfo,
+        rawUserInfo = rawUserInfo,
         rawQuery = uri.rawQuery,
         rawFragment = uri.rawFragment,
         raw = raw,
     )
+}
+
+private data class ParsedAuthority(
+    val host: String,
+    val port: Int,
+    val rawUserInfo: String?,
+)
+
+// java.net.URI treats authorities whose hostname contains '_' as registry-based (host == null).
+// Recover host/port/userinfo here so valid Docker/service hostnames round-trip cleanly.
+private fun parseUnderscoreAuthority(rawAuthority: String?, label: String): ParsedAuthority {
+    val authority =
+        rawAuthority?.takeIf { it.isNotBlank() }
+            ?: throw ConnectionStringParseError("$label connection string is not a valid URL.")
+    val atIndex = authority.lastIndexOf('@')
+    val userInfo = if (atIndex >= 0) authority.substring(0, atIndex) else null
+    val hostPort = if (atIndex >= 0) authority.substring(atIndex + 1) else authority
+    if (hostPort.isEmpty() || hostPort.startsWith('[')) {
+        throw ConnectionStringParseError("$label connection string is not a valid URL.")
+    }
+    val colonIndex = hostPort.indexOf(':')
+    val (host, port) =
+        if (colonIndex >= 0) {
+            val portText = hostPort.substring(colonIndex + 1)
+            val parsedPort =
+                portText.toIntOrNull()?.takeIf { portText.all(Char::isDigit) && it in 1..65535 }
+                    ?: throw ConnectionStringParseError(
+                        "$label connection string is not a valid URL.",
+                    )
+            hostPort.substring(0, colonIndex) to parsedPort
+        } else {
+            hostPort to -1
+        }
+    if (
+        '_' !in host ||
+            host.isBlank() ||
+            host.any { it.isWhitespace() || it.isISOControl() || it in ";/?#@=&,\\{}" }
+    ) {
+        throw ConnectionStringParseError("$label connection string is not a valid URL.")
+    }
+    return ParsedAuthority(host = host, port = port, rawUserInfo = userInfo)
 }
 
 private fun pathnameDatabase(pathname: String): String =
@@ -483,27 +540,31 @@ private fun parsePort(url: ParsedUrl, dialect: Dialect): Int =
 
 private fun postgresTransport(sslmode: String?, host: String): MutableTransport =
     when (sslmode) {
-        "disable" -> MutableTransport(TransportSecurityMode.Disabled)
-        "require" -> MutableTransport(TransportSecurityMode.EncryptOnly)
-        "verify-ca" -> MutableTransport(TransportSecurityMode.VerifyCa)
-        "verify-full" -> MutableTransport(TransportSecurityMode.VerifyIdentity)
+        "disable" -> MutableTransport(TransportSecurityMode.Disabled, explicit = true)
+        "require" -> MutableTransport(TransportSecurityMode.EncryptOnly, explicit = true)
+        "verify-ca" -> MutableTransport(TransportSecurityMode.VerifyCa, explicit = true)
+        "verify-full" -> MutableTransport(TransportSecurityMode.VerifyIdentity, explicit = true)
         else ->
             MutableTransport(
-                if (isLocalHost(host)) TransportSecurityMode.Disabled
-                else TransportSecurityMode.VerifyIdentity,
+                mode =
+                    if (isLocalHost(host)) TransportSecurityMode.Disabled
+                    else TransportSecurityMode.VerifyIdentity,
+                explicit = false,
             )
     }
 
 private fun mysqlTransport(sslMode: String?, host: String): MutableTransport =
     when (sslMode?.replace('-', '_')) {
-        "disabled" -> MutableTransport(TransportSecurityMode.Disabled)
-        "required" -> MutableTransport(TransportSecurityMode.EncryptOnly)
-        "verify_ca" -> MutableTransport(TransportSecurityMode.VerifyCa)
-        "verify_identity" -> MutableTransport(TransportSecurityMode.VerifyIdentity)
+        "disabled" -> MutableTransport(TransportSecurityMode.Disabled, explicit = true)
+        "required" -> MutableTransport(TransportSecurityMode.EncryptOnly, explicit = true)
+        "verify_ca" -> MutableTransport(TransportSecurityMode.VerifyCa, explicit = true)
+        "verify_identity" -> MutableTransport(TransportSecurityMode.VerifyIdentity, explicit = true)
         else ->
             MutableTransport(
-                if (isLocalHost(host)) TransportSecurityMode.Disabled
-                else TransportSecurityMode.VerifyIdentity,
+                mode =
+                    if (isLocalHost(host)) TransportSecurityMode.Disabled
+                    else TransportSecurityMode.VerifyIdentity,
+                explicit = false,
             )
     }
 
@@ -512,17 +573,28 @@ private fun sqlServerTransport(
     trustServerCertificate: String?,
     host: String,
 ): MutableTransport {
-    if (isFalse(encrypt)) return MutableTransport(TransportSecurityMode.Disabled)
-    if (isTrue(trustServerCertificate)) return MutableTransport(TransportSecurityMode.EncryptOnly)
-    if (isTrue(encrypt)) return MutableTransport(TransportSecurityMode.VerifyIdentity)
+    if (isFalse(encrypt)) {
+        return MutableTransport(TransportSecurityMode.Disabled, explicit = true)
+    }
+    if (isTrue(trustServerCertificate)) {
+        return MutableTransport(TransportSecurityMode.EncryptOnly, explicit = true)
+    }
+    if (isTrue(encrypt)) {
+        return MutableTransport(TransportSecurityMode.VerifyIdentity, explicit = true)
+    }
+    if (isFalse(trustServerCertificate)) {
+        return MutableTransport(TransportSecurityMode.VerifyIdentity, explicit = true)
+    }
     return MutableTransport(
-        if (isLocalHost(host)) TransportSecurityMode.Disabled
-        else TransportSecurityMode.VerifyIdentity,
+        mode =
+            if (isLocalHost(host)) TransportSecurityMode.Disabled
+            else TransportSecurityMode.VerifyIdentity,
+        explicit = false,
     )
 }
 
 private fun isTrue(value: String?): Boolean =
-    listOf("true", "yes", "mandatory").contains(value?.trim()?.lowercase())
+    listOf("true", "yes", "mandatory", "strict").contains(value?.trim()?.lowercase())
 
 private fun isFalse(value: String?): Boolean =
     listOf("false", "no", "optional").contains(value?.trim()?.lowercase())
@@ -760,16 +832,36 @@ private fun parseSqlServerHost(value: String): Pair<String, Int?> {
 
     if (server.startsWith('[')) {
         val close = server.indexOf(']')
+        if (close < 0) {
+            throw ConnectionStringParseError(
+                "SQL Server connection string has an unclosed IPv6 host bracket.",
+            )
+        }
         val host = server.substring(1, close)
-        val port = server.substring(close + 1).replace(Regex("^[:,]"), "")
-        return host to port.toIntOrNull()
+        val tail = server.substring(close + 1)
+        if (tail.isNotEmpty() && !tail.startsWith(':') && !tail.startsWith(',')) {
+            throw ConnectionStringParseError(
+                "SQL Server connection string has an invalid server host.",
+            )
+        }
+        val portText = tail.drop(1).trim()
+        if (portText.isNotEmpty() && portText.toIntOrNull() == null) {
+            throw ConnectionStringParseError("SQL Server connection string has an invalid port.")
+        }
+        return host to portText.toIntOrNull()
     }
 
+    if (!server.contains(',') && server.count { it == ':' } > 1) {
+        return server to null
+    }
     val parts =
         if (server.contains(',')) server.split(',', limit = 2) else server.split(':', limit = 2)
-    val host = parts[0]
-    val port = parts.getOrNull(1)?.toIntOrNull()
-    return host to port
+    val host = parts[0].trim()
+    val portText = parts.getOrNull(1)?.trim()
+    if (portText != null && (portText.isEmpty() || portText.toIntOrNull() == null)) {
+        throw ConnectionStringParseError("SQL Server connection string has an invalid port.")
+    }
+    return host to portText?.toIntOrNull()
 }
 
 private val AUTHORITY_END_CHARS = charArrayOf('/', '?', '#')
@@ -802,31 +894,67 @@ private fun stripBrackets(host: String): String =
 
 internal fun decodeComponent(value: String?): String {
     if (value.isNullOrEmpty()) return value.orEmpty()
-    return URLDecoder.decode(value, StandardCharsets.UTF_8)
+    val out = StringBuilder(value.length)
+    var bytes: ByteArrayOutputStream? = null
+    var index = 0
+    while (index < value.length) {
+        val ch = value[index]
+        if (ch == '%' && index + 2 < value.length) {
+            val hi = asciiHexDigit(value[index + 1])
+            val lo = asciiHexDigit(value[index + 2])
+            if (hi >= 0 && lo >= 0) {
+                val buf = bytes ?: ByteArrayOutputStream().also { bytes = it }
+                buf.write((hi shl 4) or lo)
+                index += 3
+                continue
+            }
+        }
+        if (bytes != null && bytes.size() > 0) {
+            out.append(bytes.toString(StandardCharsets.UTF_8))
+            bytes.reset()
+        }
+        out.append(ch)
+        index += 1
+    }
+    if (bytes != null && bytes.size() > 0) {
+        out.append(bytes.toString(StandardCharsets.UTF_8))
+    }
+    return out.toString()
 }
+
+private fun asciiHexDigit(ch: Char): Int =
+    when (ch) {
+        in '0'..'9' -> ch - '0'
+        in 'a'..'f' -> ch - 'a' + 10
+        in 'A'..'F' -> ch - 'A' + 10
+        else -> -1
+    }
 
 internal fun encodeComponent(value: String): String =
     URLEncoder.encode(value, StandardCharsets.UTF_8).replace("+", "%20")
 
 private fun encodeSqlServerPropertyValue(value: String): String = "{${value.replace("}", "}}")}}"
 
+private fun formatAuthorityHostPort(host: String, port: Int): String = jdbcAuthority(host, port)
+
 fun formatConnectionString(def: com.safedb.model.ConnectionDef): String {
     val properties =
         def.driverProperties.joinToString("&") {
             "${encodeComponent(it.name)}=${encodeComponent(it.value)}"
         }
+    val authority = formatAuthorityHostPort(def.host, def.port)
     return when (def.dialect) {
         Dialect.Postgres -> {
             val sslMode = def.transportSecurity.mode.postgresSslMode()
             val query =
                 listOf("sslmode=$sslMode", properties).filter(String::isNotEmpty).joinToString("&")
-            "postgresql://${encodeComponent(def.username)}@${def.host}:${def.port}/${encodeComponent(def.database)}?$query"
+            "postgresql://${encodeComponent(def.username)}@$authority/${encodeComponent(def.database)}?$query"
         }
         Dialect.MySql -> {
             val sslMode = def.transportSecurity.mode.mySqlSslMode()
             val query =
                 listOf("ssl-mode=$sslMode", properties).filter(String::isNotEmpty).joinToString("&")
-            "mysql://${encodeComponent(def.username)}@${def.host}:${def.port}/${encodeComponent(def.database)}?$query"
+            "mysql://${encodeComponent(def.username)}@$authority/${encodeComponent(def.database)}?$query"
         }
         Dialect.Mssql -> {
             // Deliberately not shared with applyMssqlSsl: an exported string carries only
@@ -842,13 +970,15 @@ fun formatConnectionString(def: com.safedb.model.ConnectionDef): String {
                     TransportSecurityMode.Disabled ->
                         listOf("encrypt=false", "trustServerCertificate=true")
                 }
-            val extra =
-                def.driverProperties.map { "${it.name}=${encodeSqlServerPropertyValue(it.value)}" }
-            (listOf(
-                    "jdbc:sqlserver://${def.host}:${def.port}",
-                    "databaseName=${encodeSqlServerPropertyValue(def.database)}",
-                    "user=${encodeSqlServerPropertyValue(def.username)}",
-                ) + security + extra)
+            buildList {
+                    add("jdbc:sqlserver://$authority")
+                    add("databaseName=${encodeSqlServerPropertyValue(def.database)}")
+                    add("user=${encodeSqlServerPropertyValue(def.username)}")
+                    addAll(security)
+                    for ((name, value) in def.driverProperties) {
+                        add("$name=${encodeSqlServerPropertyValue(value)}")
+                    }
+                }
                 .joinToString(";")
         }
         Dialect.Oracle -> {
@@ -861,7 +991,7 @@ fun formatConnectionString(def: com.safedb.model.ConnectionDef): String {
                     .orEmpty()
             val query = listOf(wallet, properties).filter(String::isNotEmpty).joinToString("&")
             val suffix = query.takeIf(String::isNotEmpty)?.let { "?$it" }.orEmpty()
-            "jdbc:oracle:thin:$protocol${def.host}:${def.port}/${encodeComponent(def.database)}$suffix"
+            "jdbc:oracle:thin:$protocol$authority/${encodeComponent(def.database)}$suffix"
         }
         Dialect.Db2 -> {
             // Credentials ride outside the URL, so like Oracle nothing secret is written into
@@ -871,7 +1001,7 @@ fun formatConnectionString(def: com.safedb.model.ConnectionDef): String {
                 if (def.transportSecurity.mode == TransportSecurityMode.Disabled) "false"
                 else "true"
             val extra = def.driverProperties.joinToString("") { ";${it.name}=${it.value}" }
-            "jdbc:db2://${db2JdbcAuthority(def.host, def.port)}/${def.database}:sslConnection=$sslConnection$extra;"
+            "jdbc:db2://$authority/${def.database}:sslConnection=$sslConnection$extra;"
         }
     }
 }

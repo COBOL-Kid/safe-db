@@ -25,13 +25,16 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -70,6 +73,35 @@ internal data class InListEditResult(
 private class InListSessionState {
     var literals: List<FilterLiteral> = emptyList()
     var pendingSplit: PendingInListSplit? = null
+    private var nextId = 0L
+    var itemIds: List<Long> = emptyList()
+
+    fun syncIds(size: Int) {
+        if (itemIds.size == size) return
+        itemIds =
+            if (itemIds.size < size) {
+                itemIds + List(size - itemIds.size) { nextId++ }
+            } else {
+                itemIds.take(size)
+            }
+    }
+
+    fun onInsertAfter(index: Int, count: Int) {
+        if (count <= 0) return
+        val insertAt = (index + 1).coerceIn(0, itemIds.size)
+        val fresh = List(count) { nextId++ }
+        itemIds = itemIds.take(insertAt) + fresh + itemIds.drop(insertAt)
+    }
+
+    fun onRemoveAt(index: Int) {
+        if (index in itemIds.indices) {
+            itemIds = itemIds.filterIndexed { i, _ -> i != index }
+        }
+    }
+
+    fun onAppend() {
+        itemIds = itemIds + nextId++
+    }
 }
 
 private fun extractForwardedText(text: String, sourceText: String): String? =
@@ -80,6 +112,19 @@ private fun extractForwardedText(text: String, sourceText: String): String? =
         text.endsWith(sourceText) -> text.removeSuffix(sourceText)
         else -> null
     }
+
+private fun resolveSplitTargetIndex(
+    items: List<FilterLiteral>,
+    editIndex: Int,
+    text: String,
+    splitOnComma: Boolean,
+): Int? {
+    if (!splitOnComma || !text.trimEnd().endsWith(',')) return null
+    val partCount = text.split(',').count { it.trim().isNotEmpty() }
+    if (partCount == 0) return null
+    val targetIndex = editIndex + partCount
+    return targetIndex.takeIf { it in items.indices && items[it].text.isBlank() }
+}
 
 internal fun applyInListEdit(
     literals: List<FilterLiteral>,
@@ -107,11 +152,8 @@ internal fun applyInListEdit(
                     maxSize = maxSize,
                 )
             val nextTarget =
-                if (items.size > literals.size && combined.trimEnd().endsWith(',')) {
-                    (targetIndex + (items.size - literals.size)).coerceAtMost(items.lastIndex)
-                } else {
-                    targetIndex
-                }
+                resolveSplitTargetIndex(items, targetIndex, combined, splitOnComma)
+                    ?: targetIndex.coerceAtMost(items.lastIndex)
             return InListEditResult(
                 literals = items,
                 pendingSplit = pendingSplit.copy(targetIndex = nextTarget),
@@ -127,14 +169,12 @@ internal fun applyInListEdit(
             maxSize = maxSize,
         )
     val nextPending =
-        if (items.size > literals.size && text.trimEnd().endsWith(',')) {
+        resolveSplitTargetIndex(items, index, text, splitOnComma)?.let { target ->
             PendingInListSplit(
                 sourceIndex = index,
                 sourceText = items.getOrNull(index)?.text.orEmpty(),
-                targetIndex = (index + (items.size - literals.size)).coerceAtMost(items.lastIndex),
+                targetIndex = target,
             )
-        } else {
-            null
         }
     return InListEditResult(literals = items, pendingSplit = nextPending)
 }
@@ -148,19 +188,38 @@ internal fun applyInListInput(
 ): List<FilterLiteral> {
     val targetKind = literals.getOrNull(index)?.kind ?: LiteralKind.Text
     if (!splitOnComma || ',' !in text) {
-        return literals.mapIndexed { i, lit -> if (i == index) lit.copy(text = text) else lit }
+        val normalized =
+            when {
+                !splitOnComma -> text
+                targetKind == LiteralKind.DateTime -> text.trimStart()
+                else -> text.trim()
+            }
+        return literals.mapIndexed { i, lit ->
+            if (i == index) lit.copy(text = normalized) else lit
+        }
     }
     val trailingComma = text.trimEnd().endsWith(',')
     val parts = text.split(',').map { it.trim() }.filter { it.isNotEmpty() }
+    val hasFollowingBlank = literals.getOrNull(index + 1)?.text?.isBlank() == true
+    val reuseFollowingBlank = hasFollowingBlank && parts.isNotEmpty() && trailingComma
+    val consumeFollowingBlank =
+        hasFollowingBlank && parts.isNotEmpty() && !trailingComma && parts.size > 1
     val replacement =
         when {
             parts.isEmpty() -> listOf(FilterLiteral(targetKind, ""))
-            trailingComma ->
+            trailingComma && !hasFollowingBlank ->
                 parts.map { FilterLiteral(targetKind, it) } + FilterLiteral(targetKind, "")
             else -> parts.map { FilterLiteral(targetKind, it) }
         }
     val combined = buildList {
-        literals.forEachIndexed { i, lit -> if (i == index) addAll(replacement) else add(lit) }
+        literals.forEachIndexed { i, lit ->
+            when {
+                i == index -> addAll(replacement)
+                consumeFollowingBlank && i == index + 1 -> Unit
+                reuseFollowingBlank && i == index + 1 -> add(lit.copy(text = ""))
+                else -> add(lit)
+            }
+        }
     }
     return combined.take(maxSize)
 }
@@ -355,11 +414,17 @@ fun FilterRow(
                 }
                 ValueKind.List -> {
                     val listValue = filter.value as? FilterValue.ListValue
-                    val session = remember(filter.id) { InListSessionState() }
+                    val session =
+                        remember(filter.id, filter.column, filter.op) { InListSessionState() }
                     val currentLiterals = listValue?.literals.orEmpty()
                     session.literals = currentLiterals
+                    session.syncIds(currentLiterals.size)
                     var pendingSplitState by
-                        remember(filter.id) { mutableStateOf<PendingInListSplit?>(null) }
+                        remember(filter.id, filter.column, filter.op) {
+                            mutableStateOf<PendingInListSplit?>(null)
+                        }
+                    var pendingFocusIndex by
+                        remember(filter.id, filter.column, filter.op) { mutableStateOf<Int?>(null) }
                     if (
                         session.pendingSplit != null &&
                             session.pendingSplit?.targetIndex !in currentLiterals.indices
@@ -367,70 +432,108 @@ fun FilterRow(
                         session.pendingSplit = null
                         pendingSplitState = null
                     }
-                    val listItemFocusRequester = remember(filter.id) { FocusRequester() }
-                    val pendingTargetIndex = pendingSplitState?.targetIndex
-                    if (pendingTargetIndex != null) {
-                        LaunchedEffect(pendingTargetIndex, currentLiterals.size) {
-                            if (pendingTargetIndex in currentLiterals.indices) {
+                    if (
+                        pendingFocusIndex != null && pendingFocusIndex !in currentLiterals.indices
+                    ) {
+                        pendingFocusIndex = null
+                    }
+                    val listItemFocusRequester =
+                        remember(filter.id, filter.column, filter.op) { FocusRequester() }
+                    val focusTargetIndex = pendingSplitState?.targetIndex ?: pendingFocusIndex
+                    if (focusTargetIndex != null) {
+                        LaunchedEffect(focusTargetIndex, currentLiterals.size) {
+                            if (focusTargetIndex in currentLiterals.indices) {
                                 listItemFocusRequester.requestFocus()
-                            }
-                            if (session.pendingSplit?.targetIndex == pendingTargetIndex) {
-                                session.pendingSplit = null
-                                pendingSplitState = null
                             }
                         }
                     }
                     // Each input and its remove action form one FlowRow item, so wrapping never
                     // splits a value from the button that deletes it.
                     listValue?.literals?.forEachIndexed { index, literal ->
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            CompactTextInput(
-                                value = literal.text,
-                                onValueChange = {},
-                                onTextChange = { text ->
-                                    val result =
-                                        applyInListEdit(
-                                            literals = session.literals,
-                                            index = index,
-                                            text = text,
-                                            splitOnComma = literal.kind != LiteralKind.Text,
-                                            pendingSplit = session.pendingSplit,
+                        key(session.itemIds[index]) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                CompactTextInput(
+                                    value = literal.text,
+                                    onValueChange = {},
+                                    onTextChange = { text ->
+                                        pendingFocusIndex = null
+                                        val previousSize = session.literals.size
+                                        val insertAnchor =
+                                            session.pendingSplit
+                                                ?.takeIf {
+                                                    index == it.sourceIndex &&
+                                                        it.targetIndex in session.literals.indices
+                                                }
+                                                ?.targetIndex ?: index
+                                        val result =
+                                            applyInListEdit(
+                                                literals = session.literals,
+                                                index = index,
+                                                text = text,
+                                                splitOnComma = literal.kind != LiteralKind.Text,
+                                                pendingSplit = session.pendingSplit,
+                                            )
+                                        val delta = result.literals.size - previousSize
+                                        if (delta > 0) {
+                                            session.onInsertAfter(insertAnchor, delta)
+                                        }
+                                        session.syncIds(result.literals.size)
+                                        session.literals = result.literals
+                                        session.pendingSplit = result.pendingSplit
+                                        pendingSplitState = result.pendingSplit
+                                        update(
+                                            filter.copy(
+                                                value = FilterValue.ListValue(result.literals),
+                                            ),
                                         )
-                                    session.literals = result.literals
-                                    session.pendingSplit = result.pendingSplit
-                                    pendingSplitState = result.pendingSplit
-                                    update(
-                                        filter.copy(value = FilterValue.ListValue(result.literals)),
-                                    )
-                                    result.literals.getOrNull(index)?.text.orEmpty()
-                                },
-                                modifier = Modifier.width(FILTER_LIST_VALUE_WIDTH_DP.dp),
-                                placeholder =
-                                    if (literal.kind != LiteralKind.Text) "value, …" else "value",
-                                contentDescription =
-                                    "Filter value ${index + 1} for ${filter.column}",
-                                focusRequester =
-                                    when {
-                                        pendingTargetIndex == index -> listItemFocusRequester
-                                        shouldFocusValue && index == 0 -> valueFocusRequester
-                                        else -> null
+                                        result.literals.getOrNull(index)?.text.orEmpty()
                                     },
-                            )
-                            if ((listValue.literals.size) > 1) {
-                                val removeDescription =
-                                    "Remove value ${index + 1} for ${filter.column}"
-                                CompactIconButton(
-                                    contentDescription = removeDescription,
-                                    onClick = {
-                                        session.pendingSplit = null
-                                        pendingSplitState = null
-                                        val items =
-                                            listValue.literals.filterIndexed { i, _ -> i != index }
-                                        session.literals = items
-                                        update(filter.copy(value = FilterValue.ListValue(items)))
+                                    modifier =
+                                        Modifier.width(filterListValueWidthDp(literal.kind).dp),
+                                    placeholder =
+                                        if (literal.kind != LiteralKind.Text) "value, …"
+                                        else "value",
+                                    contentDescription =
+                                        "Filter value ${index + 1} for ${filter.column}",
+                                    focusRequester =
+                                        when {
+                                            focusTargetIndex == index -> listItemFocusRequester
+                                            shouldFocusValue && index == 0 -> valueFocusRequester
+                                            else -> null
+                                        },
+                                    focusAtEnd = focusTargetIndex == index,
+                                    onFocusGained = {
+                                        if (session.pendingSplit?.targetIndex == index) {
+                                            session.pendingSplit = null
+                                            pendingSplitState = null
+                                        }
+                                        if (pendingFocusIndex == index) {
+                                            pendingFocusIndex = null
+                                        }
                                     },
-                                ) {
-                                    Icon(Icons.Default.Close, contentDescription = null)
+                                )
+                                if ((listValue.literals.size) > 1) {
+                                    val removeDescription =
+                                        "Remove value ${index + 1} for ${filter.column}"
+                                    CompactIconButton(
+                                        contentDescription = removeDescription,
+                                        onClick = {
+                                            session.pendingSplit = null
+                                            pendingSplitState = null
+                                            pendingFocusIndex = null
+                                            session.onRemoveAt(index)
+                                            val items =
+                                                listValue.literals.filterIndexed { i, _ ->
+                                                    i != index
+                                                }
+                                            session.literals = items
+                                            update(
+                                                filter.copy(value = FilterValue.ListValue(items)),
+                                            )
+                                        },
+                                    ) {
+                                        Icon(Icons.Default.Close, contentDescription = null)
+                                    }
                                 }
                             }
                         }
@@ -442,9 +545,11 @@ fun FilterRow(
                             if (current.size < MAX_IN_LIST_SIZE) {
                                 session.pendingSplit = null
                                 pendingSplitState = null
+                                session.onAppend()
                                 val kind = current.firstOrNull()?.kind ?: LiteralKind.Text
                                 val items = current + FilterLiteral(kind, "")
                                 session.literals = items
+                                pendingFocusIndex = items.lastIndex
                                 update(filter.copy(value = FilterValue.ListValue(items)))
                             }
                         },
@@ -546,6 +651,21 @@ private fun CompactSelectSurface(
     }
 }
 
+internal fun resolveAcceptedTextFieldValue(
+    next: TextFieldValue,
+    accepted: String,
+): TextFieldValue {
+    if (accepted == next.text) return next
+    val trimmedStart = next.text.trimStart()
+    val leadingTrimmed = next.text.length - trimmedStart.length
+    if (accepted == trimmedStart || accepted == trimmedStart.trimEnd()) {
+        val start = (next.selection.start - leadingTrimmed).coerceIn(0, accepted.length)
+        val end = (next.selection.end - leadingTrimmed).coerceIn(0, accepted.length)
+        return TextFieldValue(accepted, TextRange(start, end))
+    }
+    return TextFieldValue(accepted, TextRange(accepted.length))
+}
+
 @Composable
 private fun CompactTextInput(
     value: String,
@@ -554,15 +674,19 @@ private fun CompactTextInput(
     contentDescription: String,
     modifier: Modifier = Modifier,
     focusRequester: FocusRequester? = null,
+    focusAtEnd: Boolean = false,
+    onFocusGained: (() -> Unit)? = null,
     onTextChange: ((String) -> String)? = null,
 ) {
     val textStyle =
         MaterialTheme.typography.labelSmall.copy(color = MaterialTheme.colorScheme.onSurface)
-    var textFieldValue by remember {
-        mutableStateOf(TextFieldValue(value, TextRange(value.length)))
-    }
+    var focused by remember { mutableStateOf(false) }
+    val currentFocusAtEnd by rememberUpdatedState(focusAtEnd)
+    val currentOnFocusGained by rememberUpdatedState(onFocusGained)
+    var textFieldValue by remember { mutableStateOf(TextFieldValue(value, TextRange.Zero)) }
     if (textFieldValue.text != value) {
-        textFieldValue = TextFieldValue(value, TextRange(value.length))
+        textFieldValue =
+            TextFieldValue(value, if (focused) TextRange(value.length) else TextRange.Zero)
     }
     Box(
         modifier =
@@ -581,15 +705,28 @@ private fun CompactTextInput(
                             onValueChange(next.text)
                             next.text
                         }
-                textFieldValue =
-                    if (accepted == next.text) next
-                    else TextFieldValue(accepted, TextRange(accepted.length))
+                textFieldValue = resolveAcceptedTextFieldValue(next, accepted)
             },
             singleLine = true,
             textStyle = textStyle,
             cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
             modifier =
                 Modifier.fillMaxWidth()
+                    .onFocusChanged { state ->
+                        val gainedFocus = !focused && state.isFocused
+                        focused = state.isFocused
+                        if (gainedFocus) {
+                            if (currentFocusAtEnd) {
+                                textFieldValue =
+                                    textFieldValue.copy(
+                                        selection = TextRange(textFieldValue.text.length),
+                                    )
+                            }
+                            currentOnFocusGained?.invoke()
+                        } else if (!state.isFocused && textFieldValue.selection != TextRange.Zero) {
+                            textFieldValue = textFieldValue.copy(selection = TextRange.Zero)
+                        }
+                    }
                     .then(
                         if (focusRequester != null) Modifier.focusRequester(focusRequester)
                         else Modifier,
@@ -631,6 +768,13 @@ private fun CompactIconButton(
     }
 }
 
+internal fun filterListValueWidthDp(kind: LiteralKind): Int =
+    when (kind) {
+        LiteralKind.DateTime -> FILTER_SINGLE_VALUE_WIDTH_DP
+        LiteralKind.Text -> FILTER_LIST_TEXT_VALUE_WIDTH_DP
+        else -> FILTER_LIST_VALUE_WIDTH_DP
+    }
+
 // Space-separated timestamps such as "2025-07-03 09:12:00" are 19 characters.
 // BETWEEN reuses this width so from/and/to stay fully readable when the pair wraps.
 internal const val FILTER_SINGLE_VALUE_WIDTH_DP = 176
@@ -640,4 +784,5 @@ internal const val FILTER_COLUMN_DROPDOWN_WIDTH_DP = 140
 // "Op:" + BETWEEN + the dropdown arrow need this width; shorter labels still ellipsize.
 internal const val FILTER_OP_DROPDOWN_WIDTH_DP = 128
 private const val FILTER_LIST_VALUE_WIDTH_DP = 96
+private const val FILTER_LIST_TEXT_VALUE_WIDTH_DP = 132
 private const val FILTER_BOOL_VALUE_WIDTH_DP = 80

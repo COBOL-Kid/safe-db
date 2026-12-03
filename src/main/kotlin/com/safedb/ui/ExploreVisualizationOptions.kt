@@ -11,8 +11,13 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.unit.dp
 import com.safedb.explore.BarArrangement
 import com.safedb.explore.BarOrientation
@@ -126,30 +131,50 @@ internal fun VisualizationOptions(
                 }
             }
             if (value.numberFormat.kind != NumberFormatKind.Auto) {
+                var decimalsText by
+                    remember(value.alias, value.numberFormat.decimals) {
+                        mutableStateOf(value.numberFormat.decimals.toString())
+                    }
+                var decimalsFocused by remember(value.alias) { mutableStateOf(false) }
                 OutlinedTextField(
-                    value = value.numberFormat.decimals.toString(),
+                    value = decimalsText,
                     onValueChange = { raw ->
-                        raw.toIntOrNull()?.coerceIn(0, 8)?.let { decimals ->
-                            onChange(
-                                config.copy(
-                                    values =
-                                        config.values.map {
-                                            if (it.alias == value.alias) {
-                                                it.copy(
-                                                    numberFormat =
-                                                        it.numberFormat.copy(decimals = decimals),
-                                                )
-                                            } else {
-                                                it
-                                            }
-                                        },
-                                ),
-                            )
+                        if (raw.isEmpty()) {
+                            decimalsText = ""
+                        } else {
+                            raw.toIntOrNull()?.coerceIn(0, 8)?.let { decimals ->
+                                decimalsText = decimals.toString()
+                                if (decimals != value.numberFormat.decimals) {
+                                    onChange(
+                                        config.copy(
+                                            values =
+                                                config.values.map {
+                                                    if (it.alias == value.alias) {
+                                                        it.copy(
+                                                            numberFormat =
+                                                                it.numberFormat.copy(
+                                                                    decimals = decimals,
+                                                                ),
+                                                        )
+                                                    } else {
+                                                        it
+                                                    }
+                                                },
+                                        ),
+                                    )
+                                }
+                            }
                         }
                     },
                     label = { Text("Decimal places") },
                     singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier =
+                        Modifier.fillMaxWidth().onFocusChanged { state ->
+                            if (decimalsFocused && !state.isFocused && decimalsText.isBlank()) {
+                                decimalsText = value.numberFormat.decimals.toString()
+                            }
+                            decimalsFocused = state.isFocused
+                        },
                 )
             }
         }

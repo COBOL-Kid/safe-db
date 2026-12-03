@@ -9,8 +9,10 @@ import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -68,6 +70,7 @@ import androidx.compose.ui.layout.boundsInParent
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
@@ -139,6 +142,19 @@ fun Canvas(
     modifier: Modifier = Modifier,
 ) {
     var gesture by remember { mutableStateOf<CanvasGesture?>(null) }
+    val tableAliases = queryViewModel.canvasTables.mapTo(hashSetOf()) { it.alias }
+    LaunchedEffect(tableAliases) {
+        val activeAlias =
+            when (val currentGesture = gesture) {
+                is CanvasGesture.TableMove -> currentGesture.alias
+                is CanvasGesture.TableResize -> currentGesture.alias
+                is CanvasGesture.JoinDrag -> currentGesture.state.sourceAlias
+                null -> null
+            }
+        if (activeAlias != null && activeAlias !in tableAliases) {
+            gesture = null
+        }
+    }
     var joinLineHovered by remember { mutableStateOf(false) }
     var viewport by remember { mutableStateOf(IntSize.Zero) }
     var horizontalScrollbarBounds by remember { mutableStateOf<Rect?>(null) }
@@ -147,6 +163,11 @@ fun Canvas(
     val canvasFocusRequester = remember { FocusRequester() }
     val density = LocalDensity.current
     val requestedContentTopInsetPx = with(density) { contentTopInset.toPx() }
+    val pointerWorldTracker = remember {
+        object {
+            var point: CanvasPoint? = null
+        }
+    }
 
     fun canvasTableLike(table: CanvasTable): CanvasTableLike =
         with(density) {
@@ -197,13 +218,14 @@ fun Canvas(
         val like =
             tablesLike.firstOrNull { it.alias == canvasTable.alias } ?: canvasTableLike(canvasTable)
         val port = columnJoinPort(like, column, JoinPortSide.Right)
+        val pointerPoint = pointerWorldTracker.point
         gesture =
             CanvasGesture.JoinDrag(
                 DragJoinState(
                     sourceAlias = canvasTable.alias,
                     sourceColumn = column,
-                    mouseX = tableRightX(like),
-                    mouseY = port?.point?.y ?: columnY(like, column),
+                    mouseX = pointerPoint?.x ?: tableRightX(like),
+                    mouseY = pointerPoint?.y ?: port?.point?.y ?: columnY(like, column),
                 ),
             )
         canvasFocusRequester.requestFocus()
@@ -325,6 +347,22 @@ fun Canvas(
             (viewport.height.toFloat() - contentTopInsetPx).coerceAtLeast(0f),
         )
     val viewportState = queryViewModel.canvasViewport
+    val currentContentTopInsetPx by rememberUpdatedState(contentTopInsetPx)
+    val updatePointerWorldPoint: (Offset) -> CanvasPoint = { position ->
+        val point =
+            canvasPointForViewportPosition(
+                position = position,
+                zoom = viewportState.zoom,
+                pan = viewportState.pan,
+                contentTopInset = currentContentTopInsetPx,
+            )
+        pointerWorldTracker.point = point
+        val active = gesture as? CanvasGesture.JoinDrag
+        if (active != null) {
+            gesture = CanvasGesture.JoinDrag(active.state.copy(mouseX = point.x, mouseY = point.y))
+        }
+        point
+    }
     val horizontalScroll =
         canvasAxisScrollState(
             contentStart = workspaceBounds.left,
@@ -407,18 +445,18 @@ fun Canvas(
                     .pointerHoverIcon(
                         if (joinLineHovered) PointerIcon.Hand else PointerIcon.Default,
                     )
-                    .onPointerEvent(PointerEventType.Move) { event ->
+                    .onPointerEvent(PointerEventType.Press, PointerEventPass.Initial) { event ->
+                        event.changes.firstOrNull()?.position?.let(updatePointerWorldPoint)
+                    }
+                    .onPointerEvent(PointerEventType.Move, PointerEventPass.Initial) { event ->
                         event.changes.firstOrNull()?.position?.let { position ->
-                            val point =
-                                canvasPointForViewportPosition(
-                                    position = position,
-                                    zoom = viewportState.zoom,
-                                    pan = viewportState.pan,
-                                    contentTopInset = contentTopInsetPx,
-                                )
+                            val point = updatePointerWorldPoint(position)
                             joinLineHovered =
                                 currentJoinLineHitTester(Offset(point.x, point.y)) != null
                         }
+                    }
+                    .onPointerEvent(PointerEventType.Release, PointerEventPass.Initial) { event ->
+                        event.changes.firstOrNull()?.position?.let(updatePointerWorldPoint)
                     }
                     .onPointerEvent(PointerEventType.Exit) { joinLineHovered = false }
                     .onPointerEvent(PointerEventType.Scroll) { event ->
@@ -721,18 +759,9 @@ fun Canvas(
                                 }
                             },
                             onStartJoin = { column -> startJoin(canvasTable, column) },
-                            onDragJoin = { delta ->
-                                val active = gesture as? CanvasGesture.JoinDrag
-                                if (active?.state?.sourceAlias == canvasTable.alias) {
-                                    gesture =
-                                        CanvasGesture.JoinDrag(
-                                            active.state.copy(
-                                                mouseX = active.state.mouseX + delta.x,
-                                                mouseY = active.state.mouseY + delta.y,
-                                            ),
-                                        )
-                                }
-                            },
+                            // PointerEventPass.Initial tracks exact world coordinates during
+                            // JoinDrag.
+                            onDragJoin = { _ -> },
                             onJoinClick = { column ->
                                 if (dragJoin == null) {
                                     startJoin(canvasTable, column)
@@ -759,8 +788,8 @@ fun Canvas(
                                     if (current != null) {
                                         queryViewModel.resizeTable(
                                             canvasTable.alias,
-                                            current.width + delta.x,
-                                            current.height + delta.y,
+                                            current.width + delta.x / density.density,
+                                            current.height + delta.y / density.density,
                                         )
                                     }
                                 }
@@ -796,12 +825,47 @@ fun Canvas(
             )
         }
 
-        Box(
+        Row(
             modifier =
                 Modifier.fillMaxWidth()
                     .height(CANVAS_FOOTER_HEIGHT_DP.dp)
-                    .background(SafeDbTheme.colors.workspaceCanvas),
+                    .background(SafeDbTheme.colors.workspaceCanvas)
+                    .padding(horizontal = 12.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
+            Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+                if (queryViewModel.canvasTables.isNotEmpty()) {
+                    Text(
+                        buildString {
+                            append("${queryViewModel.canvasTables.size} table")
+                            if (queryViewModel.canvasTables.size != 1) append('s')
+                            if (queryViewModel.joins.isNotEmpty()) {
+                                append(" · ${queryViewModel.joins.size} join")
+                                if (queryViewModel.joins.size != 1) append('s')
+                            }
+                            if (queryViewModel.selectedColumns.isNotEmpty()) {
+                                append(" · ${queryViewModel.selectedColumns.size} column")
+                                if (queryViewModel.selectedColumns.size != 1) append('s')
+                            }
+                            if (queryViewModel.filterCount > 0) {
+                                append(" · ${queryViewModel.filterCount} filter")
+                                if (queryViewModel.filterCount != 1) append('s')
+                            }
+                        },
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier =
+                            Modifier.background(
+                                    MaterialTheme.colorScheme.surface.copy(alpha = 0.9f),
+                                    MaterialTheme.shapes.small,
+                                )
+                                .padding(horizontal = 12.dp, vertical = 6.dp),
+                        style = MaterialTheme.typography.labelSmall,
+                    )
+                }
+            }
             CanvasZoomControls(
                 zoom = viewportState.zoom,
                 minZoom = CANVAS_MIN_ZOOM,
@@ -827,38 +891,7 @@ fun Canvas(
                     )
                 },
                 onReset = viewportState::reset,
-                modifier = Modifier.align(Alignment.CenterEnd).padding(horizontal = 12.dp),
             )
-
-            if (queryViewModel.canvasTables.isNotEmpty()) {
-                Text(
-                    buildString {
-                        append("${queryViewModel.canvasTables.size} table")
-                        if (queryViewModel.canvasTables.size != 1) append('s')
-                        if (queryViewModel.joins.isNotEmpty()) {
-                            append(" · ${queryViewModel.joins.size} join")
-                            if (queryViewModel.joins.size != 1) append('s')
-                        }
-                        if (queryViewModel.selectedColumns.isNotEmpty()) {
-                            append(" · ${queryViewModel.selectedColumns.size} column")
-                            if (queryViewModel.selectedColumns.size != 1) append('s')
-                        }
-                        if (queryViewModel.filterCount > 0) {
-                            append(" · ${queryViewModel.filterCount} filter")
-                            if (queryViewModel.filterCount != 1) append('s')
-                        }
-                    },
-                    modifier =
-                        Modifier.align(Alignment.CenterStart)
-                            .padding(horizontal = 12.dp)
-                            .background(
-                                MaterialTheme.colorScheme.surface.copy(alpha = 0.9f),
-                                MaterialTheme.shapes.small,
-                            )
-                            .padding(horizontal = 12.dp, vertical = 6.dp),
-                    style = MaterialTheme.typography.labelSmall,
-                )
-            }
         }
     }
 }

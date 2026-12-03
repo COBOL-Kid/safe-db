@@ -4,6 +4,13 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.ImageComposeScene
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.pointer.PointerButton
+import androidx.compose.ui.input.pointer.PointerButtons
+import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.text.AnnotatedString
 import com.safedb.APP_DEFAULT_WINDOW_HEIGHT_DP
 import com.safedb.APP_DEFAULT_WINDOW_WIDTH_DP
 import com.safedb.APP_MIN_WINDOW_HEIGHT_PX
@@ -15,6 +22,7 @@ import com.safedb.SchemaSelectionSource
 import com.safedb.model.ColumnInfo
 import com.safedb.model.ConnectionDef
 import com.safedb.model.Dialect
+import com.safedb.model.FilterGroup
 import com.safedb.model.FilterLiteral
 import com.safedb.model.FilterOp
 import com.safedb.model.FilterSpec
@@ -22,22 +30,39 @@ import com.safedb.model.FilterValue
 import com.safedb.model.JoinSpec
 import com.safedb.model.LiteralKind
 import com.safedb.model.QueryResult
+import com.safedb.model.QueryRiskGate
+import com.safedb.model.QuerySpec
 import com.safedb.model.ResultCell
 import com.safedb.model.ResultColumn
 import com.safedb.model.Schema
 import com.safedb.model.SortDirection
 import com.safedb.model.SortSpec
 import com.safedb.model.TableInfo
+import com.safedb.model.TableRef
+import com.safedb.query.QUERY_RISK_SCORE_VERSION
+import com.safedb.query.QueryError
+import com.safedb.query.QueryPlanStatus
+import com.safedb.query.QueryRiskAssessment
+import com.safedb.query.QueryRiskDecision
+import com.safedb.query.QueryRiskEvaluation
+import com.safedb.query.QueryRiskSeverity
+import com.safedb.query.RiskDecisionReason
+import com.safedb.query.RiskGateState
+import com.safedb.service.ConnectionNotFoundException
 import com.safedb.service.FakeSafeDbServiceSupport
+import com.safedb.service.QueryFailureException
 import com.safedb.service.QueryRunRequest
+import com.safedb.service.QueryRunResult
 import com.safedb.ui.theme.SafeDbTheme
 import com.safedb.viewmodel.AppViewModel
 import com.safedb.viewmodel.queryRunResult
 import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
+import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -378,6 +403,277 @@ class BuilderChromeLayoutTest {
             )
         }
     }
+
+    @Test
+    fun draggingResultsResizeBarDownFromMaximizedTracksCursorSmoothly() {
+        withBuilderChrome(
+            width = APP_DEFAULT_WINDOW_WIDTH_DP,
+            height = APP_DEFAULT_WINDOW_HEIGHT_DP,
+            sidebarExpanded = true,
+            prepare = { _, viewModel ->
+                viewModel.query.addTable(customersTable)
+                viewModel.query.run("c2")
+            },
+        ) { scene ->
+            scene.settle()
+            scene.click(scene.requireContaining("Maximize results").boundsInRoot.center)
+            scene.settle()
+            scene.requireContaining("Minimize results")
+
+            val barBefore = scene.requireExact("Resize results panel").boundsInRoot
+            val start = Offset(barBefore.left + 24f, barBefore.center.y)
+            scene.sendPointerEvent(PointerEventType.Move, start)
+            scene.settle()
+            scene.sendPointerEvent(
+                PointerEventType.Press,
+                start,
+                button = PointerButton.Primary,
+                buttons = PointerButtons(isPrimaryPressed = true),
+            )
+            scene.settle()
+            listOf(12f, 100f, 200f, 280f).forEach { dy ->
+                scene.sendPointerEvent(
+                    PointerEventType.Move,
+                    start + Offset(0f, dy),
+                    buttons = PointerButtons(isPrimaryPressed = true),
+                )
+                scene.settle()
+            }
+            val target = start + Offset(0f, 280f)
+            scene.sendPointerEvent(PointerEventType.Release, target, button = PointerButton.Primary)
+            scene.settle()
+
+            scene.requireContaining("Maximize results")
+            val barAfter = scene.requireExact("Resize results panel").boundsInRoot
+            val actualDrop = barAfter.top - barBefore.top
+            assertTrue(
+                actualDrop in 250f..290f,
+                "expected smooth ~268px downward drag from maximized, got drop=$actualDrop " +
+                    "(before=$barBefore after=$barAfter)",
+            )
+        }
+    }
+
+    @Test
+    fun cautiousRiskGateBlockRendersOnlyOneErrorBanner() {
+        val reasonText = "The query risk gate blocks this query."
+        val service =
+            BuilderChromeService(
+                onRunQuery = { request ->
+                    val assessment =
+                        QueryRiskAssessment(
+                            scoreVersion = QUERY_RISK_SCORE_VERSION,
+                            queryFingerprint = "blocked",
+                            score = 80,
+                            severity = QueryRiskSeverity.High,
+                            categoryScores = emptyMap(),
+                            signals = emptyList(),
+                            uncertainties = emptyList(),
+                        )
+                    val decision =
+                        QueryRiskDecision(
+                            queryFingerprint = "blocked",
+                            state = RiskGateState.Blocked,
+                            effectiveGate = QueryRiskGate.Cautious,
+                            blockingBand = QueryRiskSeverity.Elevated,
+                            reasons = listOf(RiskDecisionReason("risk_gate", reasonText)),
+                        )
+                    throw QueryFailureException(
+                        QueryError.RiskGate(
+                            evaluation =
+                                QueryRiskEvaluation(
+                                    staticAssessment = assessment,
+                                    finalAssessment = assessment,
+                                    planStatus = QueryPlanStatus.Available,
+                                    decision = decision,
+                                ),
+                            historySpec = request.spec,
+                        ),
+                    )
+                },
+            )
+        withBuilderChrome(
+            width = APP_DEFAULT_WINDOW_WIDTH_DP,
+            height = APP_DEFAULT_WINDOW_HEIGHT_DP,
+            sidebarExpanded = true,
+            service = service,
+            prepare = { _, viewModel ->
+                viewModel.query.addTable(customersTable)
+                viewModel.query.run("c2")
+            },
+        ) { scene ->
+            scene.settle()
+            assertEquals(1, scene.nodesContaining(reasonText).size)
+        }
+    }
+
+    @Test
+    fun nonBlockedExecutionErrorStillRendersBottomErrorBanner() {
+        val errorText = "Execution failed: relation missing"
+        val service =
+            BuilderChromeService(
+                onRunQuery = { request ->
+                    throw QueryFailureException(QueryError.Execution(errorText, request.spec))
+                },
+            )
+        withBuilderChrome(
+            width = APP_DEFAULT_WINDOW_WIDTH_DP,
+            height = APP_DEFAULT_WINDOW_HEIGHT_DP,
+            sidebarExpanded = true,
+            service = service,
+            prepare = { _, viewModel ->
+                viewModel.query.addTable(customersTable)
+                viewModel.query.run("c2")
+            },
+        ) { scene ->
+            scene.settle()
+            assertEquals(1, scene.nodesContaining(errorText).size)
+        }
+    }
+
+    @Test
+    fun invalidLimitDraftZeroOrBlankDisablesRunSurvivesBlurAndResetsOnChipClick() {
+        withBuilderChrome(
+            width = APP_DEFAULT_WINDOW_WIDTH_DP,
+            height = APP_DEFAULT_WINDOW_HEIGHT_DP,
+            sidebarExpanded = true,
+            prepare = { _, viewModel -> viewModel.query.addTable(customersTable) },
+        ) { scene ->
+            val limitField = scene.requireExact("500 | Row limit")
+            limitField.config[SemanticsActions.RequestFocus].action!!.invoke()
+            scene.settle()
+            limitField.config[SemanticsActions.SetText].action!!.invoke(AnnotatedString("0"))
+            scene.settle()
+
+            assertTrue(SemanticsProperties.Disabled in scene.requireExact("Run").config)
+            assertNotNull(scene.findContaining(BUILDER_LIMIT_MIN_ERROR))
+
+            // Blurring the field preserves the invalid "0" draft and keeps Run disabled.
+            scene.click(scene.requireExact("Local MySQL").boundsInRoot.center)
+            scene.settle()
+            assertNotNull(scene.findExact("0 | Row limit"))
+            assertTrue(SemanticsProperties.Disabled in scene.requireExact("Run").config)
+            assertNotNull(scene.findContaining(BUILDER_LIMIT_MIN_ERROR))
+
+            // Blank draft also invalidates and disables Run.
+            scene
+                .requireExact("0 | Row limit")
+                .config[SemanticsActions.RequestFocus]
+                .action!!
+                .invoke()
+            scene.settle()
+            scene
+                .requireExact("0 | Row limit")
+                .config[SemanticsActions.SetText]
+                .action!!
+                .invoke(AnnotatedString(""))
+            scene.settle()
+            assertTrue(SemanticsProperties.Disabled in scene.requireExact("Run").config)
+            assertNotNull(scene.findContaining(BUILDER_LIMIT_MIN_ERROR))
+
+            // Clicking the already-selected 500 chip resets the invalid draft and re-enables Run.
+            scene.click(scene.requireExact("500").boundsInRoot.center)
+            scene.settle()
+            assertNotNull(scene.findExact("500 | Row limit"))
+            assertFalse(SemanticsProperties.Disabled in scene.requireExact("Run").config)
+            assertNull(scene.findContaining(BUILDER_LIMIT_MIN_ERROR))
+        }
+    }
+
+    @Test
+    fun typingPositiveLimitCommitsImmediatelyWithoutBlurBeforeRun() {
+        var capturedLimit: Int? = null
+        withBuilderChrome(
+            width = APP_DEFAULT_WINDOW_WIDTH_DP,
+            height = APP_DEFAULT_WINDOW_HEIGHT_DP,
+            sidebarExpanded = true,
+            service =
+                BuilderChromeService(
+                    onRunQuery = { request ->
+                        capturedLimit = request.spec.limit
+                        queryRunResult(
+                            QueryResult(
+                                columns = listOf(ResultColumn("id", "bigint")),
+                                rows = listOf(listOf(ResultCell.IntegerCell(1L))),
+                                rowCount = 1,
+                                truncated = false,
+                                warnings = emptyList(),
+                            ),
+                        )
+                    },
+                ),
+            prepare = { _, viewModel -> viewModel.query.addTable(customersTable) },
+        ) { scene ->
+            val limitField = scene.requireExact("500 | Row limit")
+            limitField.config[SemanticsActions.RequestFocus].action!!.invoke()
+            scene.settle()
+            limitField.config[SemanticsActions.SetText].action!!.invoke(AnnotatedString("42"))
+            scene.settle()
+
+            scene.click(scene.requireExact("Run").boundsInRoot.center)
+            scene.settle()
+
+            assertEquals(42, capturedLimit)
+        }
+    }
+
+    @Test
+    fun clearingBuilderResetsInvalidLimitDraftAndExitsMaximizedResults() {
+        var vmRef: AppViewModel? = null
+        withBuilderChrome(
+            width = APP_DEFAULT_WINDOW_WIDTH_DP,
+            height = APP_DEFAULT_WINDOW_HEIGHT_DP,
+            sidebarExpanded = true,
+            prepare = { _, viewModel ->
+                vmRef = viewModel
+                viewModel.query.addTable(customersTable)
+            },
+        ) { scene ->
+            val viewModel = assertNotNull(vmRef)
+            scene.click(scene.requireExact("Run").boundsInRoot.center)
+            scene.settle()
+            scene.click(scene.requireContaining("Maximize results").boundsInRoot.center)
+            scene.settle()
+            assertNull(scene.findExact("Move customers table"))
+
+            val limitField = scene.requireExact("500 | Row limit")
+            limitField.config[SemanticsActions.RequestFocus].action!!.invoke()
+            scene.settle()
+            limitField.config[SemanticsActions.SetText].action!!.invoke(AnnotatedString("0"))
+            scene.settle()
+            assertNotNull(scene.findExact("0 | Row limit"))
+
+            // Clearing via Clear button restores canvas and resets the invalid limit draft.
+            scene.click(scene.requireExact("Clear").boundsInRoot.center)
+            scene.settle()
+            assertNotNull(
+                scene.findContaining("Click + next to a table in the sidebar to add it."),
+            )
+
+            viewModel.query.addTable(customersTable)
+            scene.settle()
+            scene.requireExact("500 | Row limit")
+            assertFalse(SemanticsProperties.Disabled in scene.requireExact("Run").config)
+
+            // Failed restore surfaces dismissible banner on Builder too.
+            viewModel.restoreQueryForConnection(
+                "c_missing",
+                QuerySpec(
+                    tables = listOf(TableRef("public", "customers", "t0")),
+                    columns = emptyList(),
+                    joins = emptyList(),
+                    filters = FilterGroup.empty(),
+                    limit = 50,
+                ),
+            )
+            scene.settle()
+            assertNotNull(scene.findContaining("no longer exists"))
+
+            scene.click(scene.requireExact("Dismiss").boundsInRoot.center)
+            scene.settle()
+            assertNull(scene.findContaining("no longer exists"))
+        }
+    }
 }
 
 private fun addCustomerFilters(viewModel: AppViewModel) {
@@ -591,15 +887,22 @@ private fun withBuilderChrome(
     }
 }
 
-private class BuilderChromeService(private val onRun: () -> Unit = {}) :
-    FakeSafeDbServiceSupport() {
+private class BuilderChromeService(
+    private val onRun: () -> Unit = {},
+    private val onRunQuery: ((QueryRunRequest) -> QueryRunResult)? = null,
+) : FakeSafeDbServiceSupport() {
     override suspend fun listConnections() = listOf(localMysql)
 
-    override suspend fun getSchema(connectionId: String) =
-        Schema(listOf(customersTable, ordersTable))
+    override suspend fun getSchema(connectionId: String): Schema {
+        if (connectionId != localMysql.id) throw ConnectionNotFoundException()
+        return Schema(listOf(customersTable, ordersTable))
+    }
 
-    override suspend fun runQuery(request: QueryRunRequest) =
-        queryRunResult(
+    override suspend fun runQuery(request: QueryRunRequest): QueryRunResult {
+        onRunQuery?.let {
+            return it(request)
+        }
+        return queryRunResult(
                 QueryResult(
                     columns =
                         listOf(ResultColumn("id", "bigint"), ResultColumn("full_name", "varchar")),
@@ -614,6 +917,7 @@ private class BuilderChromeService(private val onRun: () -> Unit = {}) :
                 ),
             )
             .also { onRun() }
+    }
 }
 
 private val localMysql =

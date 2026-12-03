@@ -11,6 +11,7 @@ import com.safedb.model.TableSizeClass
 import com.zaxxer.hikari.HikariDataSource
 import java.lang.reflect.Proxy
 import java.sql.Connection
+import java.sql.DatabaseMetaData
 import java.sql.PreparedStatement
 import java.sql.ResultSet
 import java.sql.ResultSetMetaData
@@ -475,6 +476,122 @@ class Db2AdapterJdbcTest {
         assertEquals(null, plan.rawOptimizerCost)
     }
 
+    @Test
+    fun db2TestReturnsEnvInstInfoServiceLevelWhenAvailable() {
+        val jdbc =
+            script(
+                { sql ->
+                    when (sql.compact()) {
+                        "SELECT 1 FROM SYSIBM.SYSDUMMY1" -> one("1" to 1)
+                        "SELECT SERVICE_LEVEL FROM SYSIBMADM.ENV_INST_INFO" ->
+                            one("SERVICE_LEVEL" to "  DB2 v12.1.5.0  ")
+                        else -> null
+                    }
+                },
+            )
+
+        assertEquals("DB2 v12.1.5.0", Db2Adapter.test(jdbc.dataSource()))
+    }
+
+    @Test
+    fun db2TestFallsBackToMetaDataOnMissingOrDeniedEnvInstInfo() {
+        val zosJdbc =
+            script(
+                { sql ->
+                    when (sql.compact()) {
+                        "SELECT 1 FROM SYSIBM.SYSDUMMY1" -> one("1" to 1)
+                        "SELECT SERVICE_LEVEL FROM SYSIBMADM.ENV_INST_INFO" -> undefined()
+                        else -> null
+                    }
+                },
+                metaData = metaDataProxy(productName = "DB2", productVersion = "DSN13010"),
+            )
+        assertEquals("DB2 DSN13010", Db2Adapter.test(zosJdbc.dataSource()))
+
+        val prefixedJdbc =
+            script(
+                { sql ->
+                    when (sql.compact()) {
+                        "SELECT 1 FROM SYSIBM.SYSDUMMY1" -> one("1" to 1)
+                        "SELECT SERVICE_LEVEL FROM SYSIBMADM.ENV_INST_INFO" -> denied()
+                        else -> null
+                    }
+                },
+                metaData =
+                    metaDataProxy(
+                        productName = "DB2/LINUXX8664",
+                        productVersion = "DB2/LINUXX8664 SQL120150",
+                    ),
+            )
+        assertEquals("DB2/LINUXX8664 SQL120150", Db2Adapter.test(prefixedJdbc.dataSource()))
+
+        val blankServiceLevel =
+            script(
+                { sql ->
+                    when (sql.compact()) {
+                        "SELECT 1 FROM SYSIBM.SYSDUMMY1" -> one("1" to 1)
+                        "SELECT SERVICE_LEVEL FROM SYSIBMADM.ENV_INST_INFO" ->
+                            one("SERVICE_LEVEL" to "   ")
+                        else -> null
+                    }
+                },
+                metaData = metaDataProxy(productName = "DB2", productVersion = null),
+            )
+        assertEquals("DB2", Db2Adapter.test(blankServiceLevel.dataSource()))
+
+        val versionOnly =
+            script(
+                { sql ->
+                    when (sql.compact()) {
+                        "SELECT 1 FROM SYSIBM.SYSDUMMY1" -> one("1" to 1)
+                        "SELECT SERVICE_LEVEL FROM SYSIBMADM.ENV_INST_INFO" ->
+                            query(listOf("SERVICE_LEVEL"), emptyList())
+                        else -> null
+                    }
+                },
+                metaData = metaDataProxy(productName = "  ", productVersion = "SQL120150"),
+            )
+        assertEquals("SQL120150", Db2Adapter.test(versionOnly.dataSource()))
+    }
+
+    @Test
+    fun db2TestFallsBackToDb2LiteralWhenMetaDataUnavailableAndRethrowsProbeFailure() {
+        val nullMeta =
+            script(
+                { sql ->
+                    when (sql.compact()) {
+                        "SELECT 1 FROM SYSIBM.SYSDUMMY1" -> one("1" to 1)
+                        "SELECT SERVICE_LEVEL FROM SYSIBMADM.ENV_INST_INFO" -> undefined()
+                        else -> null
+                    }
+                },
+                metaData = null,
+            )
+        assertEquals("Db2", Db2Adapter.test(nullMeta.dataSource()))
+
+        val throwingMeta =
+            script(
+                { sql ->
+                    when (sql.compact()) {
+                        "SELECT 1 FROM SYSIBM.SYSDUMMY1" -> one("1" to 1)
+                        "SELECT SERVICE_LEVEL FROM SYSIBMADM.ENV_INST_INFO" -> denied()
+                        else -> null
+                    }
+                },
+                metaDataFailure = SQLException("metadata unavailable", "HY000", -1),
+            )
+        assertEquals("Db2", Db2Adapter.test(throwingMeta.dataSource()))
+
+        val failingProbe =
+            script(
+                { sql ->
+                    if (sql.compact() == "SELECT 1 FROM SYSIBM.SYSDUMMY1") denied() else null
+                },
+            )
+        val err = assertFailsWith<SQLException> { Db2Adapter.test(failingProbe.dataSource()) }
+        assertEquals("42501", err.sqlState)
+    }
+
     private fun explain(
         jdbc: ScriptedDb2,
         timeoutMs: Int = DEFAULT_TIMEOUT_MS,
@@ -496,7 +613,11 @@ class Db2AdapterJdbcTest {
     }
 }
 
-private class ScriptedDb2(private val handlers: List<(String) -> JdbcReply?>) {
+private class ScriptedDb2(
+    private val handlers: List<(String) -> JdbcReply?>,
+    private val metaData: DatabaseMetaData? = null,
+    private val metaDataFailure: SQLException? = null,
+) {
     val sql = mutableListOf<String>()
     val events = mutableListOf<String>()
     val timeouts = mutableListOf<Int>()
@@ -514,6 +635,10 @@ private class ScriptedDb2(private val handlers: List<(String) -> JdbcReply?>) {
             when (method.name) {
                 "createStatement" -> statement()
                 "prepareStatement" -> prepared(args!!.first() as String)
+                "getMetaData" -> {
+                    metaDataFailure?.let { throw it }
+                    metaData
+                }
                 "setAutoCommit" -> record("autoCommit=${args!!.first()}")
                 "setReadOnly" -> record("readOnly=${args!!.first()}")
                 "setTransactionIsolation" -> record("isolation=${args!!.first()}")
@@ -596,7 +721,21 @@ private sealed interface JdbcReply {
     data class Failure(val error: SQLException) : JdbcReply
 }
 
-private fun script(vararg handlers: (String) -> JdbcReply?) = ScriptedDb2(handlers.toList())
+private fun script(
+    vararg handlers: (String) -> JdbcReply?,
+    metaData: DatabaseMetaData? = null,
+    metaDataFailure: SQLException? = null,
+) = ScriptedDb2(handlers.toList(), metaData = metaData, metaDataFailure = metaDataFailure)
+
+private fun metaDataProxy(productName: String?, productVersion: String?): DatabaseMetaData =
+    proxy(DatabaseMetaData::class.java) { method, _ ->
+        when (method.name) {
+            "getDatabaseProductName" -> productName
+            "getDatabaseProductVersion" -> productVersion
+            "toString" -> "ScriptedDatabaseMetaData"
+            else -> unexpected(method)
+        }
+    }
 
 private fun query(
     columns: List<String>,
@@ -614,10 +753,6 @@ private fun undefined(): JdbcReply =
     JdbcReply.Failure(SQLException("undefined name", "42704", -204))
 
 private fun denied(): JdbcReply = JdbcReply.Failure(SQLException("denied", "42501", -551))
-
-private fun probe(version: String): (String) -> JdbcReply? = { sql ->
-    if (sql.compact() == "SELECT 1 FROM SYSIBM.SYSDUMMY1") one("VERSION" to version) else null
-}
 
 private fun luwCatalog(): (String) -> JdbcReply? = { raw ->
     val sql = raw.compact()

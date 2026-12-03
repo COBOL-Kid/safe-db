@@ -15,7 +15,9 @@ import com.safedb.explore.SortDir
 import com.safedb.explore.ValueFilterOp
 import com.safedb.explore.VisualizationConfig
 import com.safedb.explore.WorksheetCalculation
+import com.safedb.explore.WorksheetColumnLayout
 import com.safedb.explore.WorksheetConfig
+import com.safedb.explore.WorksheetValueRef
 import com.safedb.model.QueryResult
 import com.safedb.model.ResultCell
 import com.safedb.model.ResultColumn
@@ -687,6 +689,183 @@ class RecipeToolsTest {
                 "invalid_arguments",
                 "limit must be 1 or more",
             )
+        }
+    }
+
+    @Test
+    fun applyRecipeProjectsAndDeduplicatesWorksheetColumnLayout(): Unit = runBlocking {
+        val service = exploreSampleService()
+        service.exploreRecipes +=
+            sampleRecipe(
+                id = "projected-worksheet",
+                defaultMode = ExploreMode.Worksheet,
+                pivot = null,
+                worksheet =
+                    WorksheetConfig(
+                        calculations =
+                            listOf(
+                                WorksheetCalculation.RowFormula(
+                                    id = "double",
+                                    label = "Double",
+                                    formula = "[amount] * 2",
+                                ),
+                            ),
+                        columnLayout =
+                            listOf(
+                                WorksheetColumnLayout(
+                                    WorksheetValueRef.Calculation("double"),
+                                    visible = true,
+                                ),
+                                WorksheetColumnLayout(
+                                    WorksheetValueRef.Column("created"),
+                                    visible = true,
+                                ),
+                                WorksheetColumnLayout(
+                                    WorksheetValueRef.Column("amount"),
+                                    visible = false,
+                                ),
+                                WorksheetColumnLayout(
+                                    WorksheetValueRef.Column("region"),
+                                    visible = true,
+                                ),
+                            ),
+                    ),
+                requiredFields = emptyList(),
+            )
+        withTempMcpClient(service) { client ->
+            val resultId = storeRecipeResult(client)
+            val projected =
+                client.callJson(
+                    "apply_recipe",
+                    mapOf("result_id" to resultId, "recipe_id" to "projected-worksheet"),
+                )
+            assertEquals(
+                listOf("calculation:double", "created", "region"),
+                projected.getValue("columns").jsonArray.map { it.jsonObject.string("name") },
+            )
+            val rows = projected.getValue("rows").jsonArray.map { it.jsonObject }
+            assertEquals(5, rows.size)
+            rows.forEach { row ->
+                assertEquals(setOf("calculation:double", "created", "region"), row.keys)
+            }
+            assertEquals(20.0, rows[0].getValue("calculation:double").jsonPrimitive.double)
+            assertEquals("2024-01-05", rows[0].string("created"))
+            assertEquals("east", rows[0].string("region"))
+        }
+
+        val duplicateService = exploreSampleService()
+        duplicateService.runQueryResult =
+            QueryRunResult(
+                QueryResult(
+                    columns = listOf(ResultColumn("calculation:dup", "int")),
+                    rows = listOf(listOf(ResultCell.integer(7))),
+                    rowCount = 1,
+                    truncated = false,
+                    warnings = emptyList(),
+                ),
+                allowedMcpRisk(),
+            )
+        duplicateService.exploreRecipes +=
+            sampleRecipe(
+                id = "dup-worksheet",
+                defaultMode = ExploreMode.Worksheet,
+                pivot = null,
+                worksheet =
+                    WorksheetConfig(
+                        calculations =
+                            listOf(
+                                WorksheetCalculation.RowFormula(
+                                    id = "dup",
+                                    label = "Dup",
+                                    formula = "1 + 1",
+                                ),
+                            ),
+                    ),
+                requiredFields = emptyList(),
+            )
+        withTempMcpClient(duplicateService) { client ->
+            val resultId = storeRecipeResult(client)
+            val duplicated =
+                client.callJson(
+                    "apply_recipe",
+                    mapOf("result_id" to resultId, "recipe_id" to "dup-worksheet"),
+                )
+            assertEquals(
+                listOf("calculation:dup", "calculation:dup_2"),
+                duplicated.getValue("columns").jsonArray.map { it.jsonObject.string("name") },
+            )
+            val row = duplicated.getValue("rows").jsonArray.single().jsonObject
+            assertEquals(setOf("calculation:dup", "calculation:dup_2"), row.keys)
+            assertEquals("7", row.string("calculation:dup"))
+            assertEquals(2.0, row.getValue("calculation:dup_2").jsonPrimitive.double)
+        }
+
+        val groupedService = exploreSampleService()
+        groupedService.exploreRecipes +=
+            sampleRecipe(
+                id = "grouped-worksheet",
+                defaultMode = ExploreMode.Worksheet,
+                pivot = null,
+                worksheet =
+                    WorksheetConfig(
+                        groups =
+                            listOf(com.safedb.explore.WorksheetGroup("g1", "region", "Region")),
+                        calculations =
+                            listOf(
+                                WorksheetCalculation.RowFormula(
+                                    id = "hidden_bad",
+                                    label = "Hidden Bad",
+                                    formula = "[amount] / 0",
+                                ),
+                                WorksheetCalculation.Aggregate(
+                                    id = "sum_amt",
+                                    label = "Sum",
+                                    fn = com.safedb.explore.WorksheetAggregateFn.Sum,
+                                    sourceColumn = "amount",
+                                ),
+                            ),
+                        columnLayout =
+                            listOf(
+                                WorksheetColumnLayout(
+                                    WorksheetValueRef.Column("region"),
+                                    visible = true,
+                                ),
+                                WorksheetColumnLayout(
+                                    WorksheetValueRef.Column("amount"),
+                                    visible = false,
+                                ),
+                                WorksheetColumnLayout(
+                                    WorksheetValueRef.Column("created"),
+                                    visible = false,
+                                ),
+                                WorksheetColumnLayout(
+                                    WorksheetValueRef.Calculation("hidden_bad"),
+                                    visible = false,
+                                ),
+                                WorksheetColumnLayout(
+                                    WorksheetValueRef.Calculation("sum_amt"),
+                                    visible = true,
+                                ),
+                            ),
+                    ),
+                requiredFields = emptyList(),
+            )
+        withTempMcpClient(groupedService) { client ->
+            val resultId = storeRecipeResult(client)
+            val grouped =
+                client.callJson(
+                    "apply_recipe",
+                    mapOf("result_id" to resultId, "recipe_id" to "grouped-worksheet"),
+                )
+            assertEquals(
+                listOf("group", "region", "calculation:sum_amt"),
+                grouped.getValue("columns").jsonArray.map { it.jsonObject.string("name") },
+            )
+            val warnings = grouped.getValue("warnings").jsonArray.map { it.jsonPrimitive.content }
+            assertTrue(warnings.none { it.contains("hidden_bad") })
+            val rows = grouped.getValue("rows").jsonArray.map { it.jsonObject }
+            assertTrue(rows.any { it["group"]?.jsonPrimitive?.content == "Region: east" })
+            assertTrue(rows.any { it["group"]?.jsonPrimitive?.content == "Grand total" })
         }
     }
 }

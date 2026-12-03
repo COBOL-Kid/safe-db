@@ -5,6 +5,7 @@ import com.safedb.model.Dialect
 import com.safedb.model.DriverProperty
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertIs
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
@@ -288,13 +289,63 @@ class SqlTokenizerTest {
 
     @Test
     fun nationalStringLiteralIsRejected() {
-        for (dialect in listOf(Dialect.Mssql, Dialect.Db2)) {
-            val token =
-                tokenizeSql("SELECT id FROM t WHERE name = N'alice'", dialect).single {
-                    it.type == SqlTokenType.Error
-                }
-            assertEquals(SqlMessages.NATIONAL_STRING, token.error, dialect.name)
+        for (dialect in Dialect.entries) {
+            for (prefix in listOf("N", "n")) {
+                val errors =
+                    tokenizeSql("SELECT id FROM t WHERE name = $prefix'alice'", dialect).filter {
+                        it.type == SqlTokenType.Error
+                    }
+                assertEquals(1, errors.size, "${dialect.name} $prefix")
+                assertEquals(SqlMessages.NATIONAL_STRING, errors.single().error, dialect.name)
+
+                val parsed =
+                    assertIs<SqlStatementResult.Fail>(
+                        parseSqlStatement("SELECT id FROM t WHERE name = $prefix'alice'", dialect),
+                        "${dialect.name} $prefix",
+                    )
+                assertEquals(SqlIssueCode.Syntax, parsed.issue.code, "${dialect.name} $prefix")
+                assertEquals(
+                    SqlMessages.NATIONAL_STRING,
+                    parsed.issue.message,
+                    "${dialect.name} $prefix",
+                )
+            }
         }
+    }
+
+    @Test
+    fun mysqlNationalStringLiteralHonorsBackslashEscapeModes() {
+        val escaped =
+            tokenizeSql(
+                    "SELECT id FROM t WHERE name = N'it\\'s'",
+                    Dialect.MySql,
+                    mySqlBackslashEscapes = true,
+                )
+                .filter { it.type == SqlTokenType.Error }
+        assertEquals(1, escaped.size)
+        assertEquals(SqlMessages.NATIONAL_STRING, escaped.single().error)
+        assertEquals("N'it\\'s'", escaped.single().text)
+
+        val unknownMode =
+            tokenizeSql(
+                    "SELECT id FROM t WHERE name = N'it\\'s'",
+                    Dialect.MySql,
+                    mySqlBackslashEscapes = null,
+                )
+                .filter { it.type == SqlTokenType.Error }
+        assertEquals(1, unknownMode.size)
+        assertEquals(SqlMessages.NATIONAL_STRING, unknownMode.single().error)
+        assertEquals("N'it\\'s'", unknownMode.single().text)
+
+        val ansiEscapes =
+            tokenizeSql(
+                    "SELECT id FROM t WHERE name = N'it\\'s'",
+                    Dialect.MySql,
+                    mySqlBackslashEscapes = false,
+                )
+                .filter { it.type == SqlTokenType.Error }
+        assertEquals(SqlMessages.NATIONAL_STRING, ansiEscapes.first().error)
+        assertEquals("N'it\\'", ansiEscapes.first().text)
     }
 
     @Test

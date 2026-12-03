@@ -782,4 +782,269 @@ class ParseConnectionStringTest {
             }
         assertTrue(error.message!!.contains("Oracle TNS DESCRIPTION blocks are not supported"))
     }
+
+    @Test
+    fun tracksWhetherTransportSecurityWasExplicitOrInferred() {
+        val explicitInputs =
+            listOf(
+                "postgres://u@localhost/db?sslmode=disable",
+                "postgresql://u@db.example.com/db?sslmode=verify-full",
+                "mysql://u@localhost/db?ssl-mode=REQUIRED",
+                "jdbc:mysql://localhost:3306/db?sslMode=DISABLED",
+                "Server=localhost,1433;Database=db;User ID=u;Password=p;Encrypt=True",
+                "Server=db.example.com,1433;Database=db;User ID=u;Password=p;Encrypt=False",
+                "sqlserver://sa:pw@localhost/db?trustServerCertificate=true",
+                "jdbc:db2://localhost:50000/app:sslConnection=true;",
+                "jdbc:db2://db.example.com:50000/app:sslConnection=false;",
+                "jdbc:oracle:thin:@tcps:host:1521/svc?wallet_location=/wallet",
+                "jdbc:oracle:thin:@tcp:host:1521/svc",
+            )
+        for (input in explicitInputs) {
+            assertTrue(parseConnectionString(input).transportSecurityExplicit, input)
+        }
+
+        val inferredInputs =
+            listOf(
+                "postgres://u@localhost/db",
+                "postgres://u@db.example.com/db",
+                "mysql://u@localhost/db",
+                "mysql://u@db.example.com/db",
+                "Server=localhost,1433;Database=db;User ID=u;Password=p",
+                "jdbc:sqlserver://db.example.com:1433;databaseName=db;user=u;password=p",
+                "jdbc:db2://db.example.com/app",
+                "jdbc:db2://localhost/SAMPLE",
+                "jdbc:oracle:thin:@//host:1521/svc",
+                "jdbc:oracle:thin:@host:1521/svc",
+            )
+        for (input in inferredInputs) {
+            assertFalse(parseConnectionString(input).transportSecurityExplicit, input)
+        }
+    }
+
+    @Test
+    fun formatsAndRoundTripsIpv6HostsAcrossAllDialects() {
+        val cases =
+            listOf(
+                ConnectionDef(
+                    id = "pg",
+                    name = "PG",
+                    dialect = Dialect.Postgres,
+                    host = "::1",
+                    port = 5432,
+                    database = "app",
+                    username = "u",
+                    transportSecurity = TransportSecurity(TransportSecurityMode.VerifyIdentity),
+                ),
+                ConnectionDef(
+                    id = "my",
+                    name = "MySQL",
+                    dialect = Dialect.MySql,
+                    host = "::1",
+                    port = 3306,
+                    database = "app",
+                    username = "u",
+                    transportSecurity = TransportSecurity(TransportSecurityMode.Disabled),
+                ),
+                ConnectionDef(
+                    id = "ms",
+                    name = "MSSQL",
+                    dialect = Dialect.Mssql,
+                    host = "::1",
+                    port = 1433,
+                    database = "app",
+                    username = "u",
+                    transportSecurity = TransportSecurity(TransportSecurityMode.EncryptOnly),
+                ),
+                ConnectionDef(
+                    id = "ora-tcp",
+                    name = "Oracle TCP",
+                    dialect = Dialect.Oracle,
+                    host = "::1",
+                    port = 1521,
+                    database = "svc",
+                    username = "u",
+                    transportSecurity = TransportSecurity(TransportSecurityMode.Disabled),
+                ),
+                ConnectionDef(
+                    id = "ora-tcps",
+                    name = "Oracle TCPS",
+                    dialect = Dialect.Oracle,
+                    host = "::1",
+                    port = 1522,
+                    database = "svc",
+                    username = "u",
+                    transportSecurity =
+                        TransportSecurity(
+                            TransportSecurityMode.VerifyIdentity,
+                            oracleWalletLocation = "/wallet",
+                        ),
+                ),
+                ConnectionDef(
+                    id = "db2",
+                    name = "Db2",
+                    dialect = Dialect.Db2,
+                    host = "::1",
+                    port = 50000,
+                    database = "SAFEDB",
+                    username = "db2inst1",
+                    transportSecurity = TransportSecurity(TransportSecurityMode.Disabled),
+                ),
+            )
+        for (def in cases) {
+            val formatted = formatConnectionString(def)
+            assertTrue("[::1]:${def.port}" in formatted, "${def.dialect}: $formatted")
+            val parsed = parseConnectionString(formatted)
+            assertEquals("::1", parsed.host, "${def.dialect}")
+            assertEquals(def.port, parsed.port, "${def.dialect}")
+            assertEquals(
+                def.transportSecurity.mode,
+                parsed.transportSecurity.mode,
+                "${def.dialect}",
+            )
+        }
+    }
+
+    @Test
+    fun rejectsMalformedSqlServerBracketedHostsWithParseError() {
+        val malformed =
+            listOf(
+                "Server=[::1;Database=db;User ID=u;Password=p",
+                "jdbc:sqlserver://[::1;databaseName=db;user=u;password=p",
+                "Server=[::1]foo;Database=db;User ID=u;Password=p",
+                "Server=[::1]:nope;Database=db;User ID=u;Password=p",
+            )
+        for (raw in malformed) {
+            assertFailsWith<ConnectionStringParseError>(raw) { parseConnectionString(raw) }
+        }
+        val valid = parseConnectionString("Server=[::1],14333;Database=db;User ID=u;Password=p")
+        assertEquals("::1", valid.host)
+        assertEquals(14333, valid.port)
+    }
+
+    @Test
+    fun decodeComponentPreservesPlusAndLiteralPercentWhileDecodingValidUtf8() {
+        assertEquals("a+b", decodeComponent("a+b"))
+        assertEquals("100%pw", decodeComponent("100%pw"))
+        assertEquals("100%", decodeComponent("100%"))
+        assertEquals("100%a", decodeComponent("100%a"))
+        assertEquals("100%a b", decodeComponent("100%a%20b"))
+        assertEquals("p@ss", decodeComponent("p%40ss"))
+        assertEquals("café 😀", decodeComponent("caf%C3%A9%20%F0%9F%98%80"))
+
+        val pgPlus =
+            parseConnectionString(
+                "postgresql://u:a+b@db.example.com:5432/app?applicationName=c+d",
+            )
+        assertEquals("a+b", pgPlus.password)
+        assertEquals(listOf(DriverProperty("applicationName", "c+d")), pgPlus.driverProperties)
+
+        val oraclePercent = parseConnectionString("jdbc:oracle:thin:user/100%pw@//host:1521/svc")
+        assertEquals("100%pw", oraclePercent.password)
+        assertEquals("jdbc:oracle:thin:@//host:1521/svc", oraclePercent.sanitizedInput)
+    }
+
+    @Test
+    fun sqlServerTrustServerCertificateFalseRequiresVerifiedTlsUnlessEncryptIsFalse() {
+        val localJdbc =
+            parseConnectionString(
+                "jdbc:sqlserver://localhost:1433;databaseName=db;trustServerCertificate=false",
+            )
+        assertEquals(TransportSecurityMode.VerifyIdentity, localJdbc.transportSecurity.mode)
+        assertTrue(localJdbc.transportSecurityExplicit)
+
+        val remoteJdbc =
+            parseConnectionString(
+                "jdbc:sqlserver://db.example.com:1433;databaseName=db;trustServerCertificate=false",
+            )
+        assertEquals(TransportSecurityMode.VerifyIdentity, remoteJdbc.transportSecurity.mode)
+        assertTrue(remoteJdbc.transportSecurityExplicit)
+
+        val disabledJdbc =
+            parseConnectionString(
+                "jdbc:sqlserver://localhost:1433;databaseName=db;encrypt=false;trustServerCertificate=false",
+            )
+        assertEquals(TransportSecurityMode.Disabled, disabledJdbc.transportSecurity.mode)
+        assertTrue(disabledJdbc.transportSecurityExplicit)
+
+        val localUri =
+            parseConnectionString("sqlserver://u@localhost:1433/db?trustServerCertificate=false")
+        assertEquals(TransportSecurityMode.VerifyIdentity, localUri.transportSecurity.mode)
+        assertTrue(localUri.transportSecurityExplicit)
+
+        val strictKv = parseConnectionString("Server=localhost,1433;Database=db;Encrypt=strict")
+        assertEquals(TransportSecurityMode.VerifyIdentity, strictKv.transportSecurity.mode)
+        assertTrue(strictKv.transportSecurityExplicit)
+    }
+
+    @Test
+    fun roundTripsUnderscoreHostnamesAcrossUrlDialects() {
+        val cases =
+            listOf(
+                ConnectionDef(
+                    id = "pg",
+                    name = "PG",
+                    dialect = Dialect.Postgres,
+                    host = "db_1.example-prod",
+                    port = 5432,
+                    database = "app",
+                    username = "readonly",
+                    transportSecurity = TransportSecurity(TransportSecurityMode.VerifyIdentity),
+                ),
+                ConnectionDef(
+                    id = "my",
+                    name = "MySQL",
+                    dialect = Dialect.MySql,
+                    host = "mysql_primary",
+                    port = 3306,
+                    database = "app",
+                    username = "readonly",
+                    transportSecurity = TransportSecurity(TransportSecurityMode.Disabled),
+                ),
+                ConnectionDef(
+                    id = "ora",
+                    name = "Oracle",
+                    dialect = Dialect.Oracle,
+                    host = "db_1.example-prod",
+                    port = 1521,
+                    database = "ORCL",
+                    username = "readonly",
+                    transportSecurity = TransportSecurity(TransportSecurityMode.Disabled),
+                ),
+            )
+        for (def in cases) {
+            val formatted = formatConnectionString(def)
+            val parsed = parseConnectionString(formatted)
+            assertEquals(def.host, parsed.host, "${def.dialect}")
+            assertEquals(def.port, parsed.port, "${def.dialect}")
+            assertEquals(def.database, parsed.database, "${def.dialect}")
+            if (def.dialect != Dialect.Oracle) {
+                assertEquals(def.username, parsed.username, "${def.dialect}")
+            }
+        }
+        val withPass = parseConnectionString("postgresql://u:p@postgres_db:5433/app")
+        assertEquals("postgres_db", withPass.host)
+        assertEquals(5433, withPass.port)
+        assertEquals("u", withPass.username)
+        assertEquals("p", withPass.password)
+    }
+
+    @Test
+    fun sqlServerHandlesUnbracketedIpv6AndRejectsInvalidUnbracketedPort() {
+        val unbracketed =
+            parseConnectionString("Server=2001:db8::1;Database=db;User ID=u;Password=p")
+        assertEquals("2001:db8::1", unbracketed.host)
+        assertEquals(1433, unbracketed.port)
+
+        assertFailsWith<ConnectionStringParseError> {
+            parseConnectionString("Server=host,nope;Database=db;User ID=u;Password=p")
+        }
+        assertFailsWith<ConnectionStringParseError> {
+            parseConnectionString("jdbc:sqlserver://host:nope;databaseName=db;user=u;password=p")
+        }
+    }
+
+    @Test
+    fun decodeComponentIgnoresNonAsciiHexDigits() {
+        assertEquals("%\u0661\u0660", decodeComponent("%\u0661\u0660"))
+    }
 }

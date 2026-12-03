@@ -2,6 +2,7 @@ package com.safedb.mcp
 
 import com.safedb.model.QueryResult
 import com.safedb.model.ResultCell
+import com.safedb.model.ResultColumn
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
@@ -21,19 +22,39 @@ internal data class ResultSlice(
     val nextOffset: Int?,
 )
 
+internal fun deduplicateColumnNames(columnNames: List<String>): List<String> {
+    val used = HashSet<String>(columnNames.size * 2)
+    return columnNames.map { original ->
+        var key = original
+        var n = 2
+        while (!used.add(key)) {
+            key = "${original}_$n"
+            n++
+        }
+        key
+    }
+}
+
+internal fun deduplicateColumns(columns: List<ResultColumn>): List<ResultColumn> {
+    val names = deduplicateColumnNames(columns.map { it.name })
+    return columns.zip(names) { column, name -> column.copy(name = name) }
+}
+
 internal fun flattenCell(cell: ResultCell): JsonElement = flattenCellInternal(cell, clip = false)
 
 internal fun flattenRow(columnNames: List<String>, row: List<ResultCell>): JsonObject =
-    flattenRowInternal(columnNames, row, clip = false).row
+    flattenRowInternal(deduplicateColumnNames(columnNames), row, clip = false).row
 
 internal fun flattenRows(
     result: QueryResult,
     offset: Int = 0,
     limit: Int = Int.MAX_VALUE,
 ): List<JsonObject> {
-    val names = result.columns.map { it.name }
+    val names = deduplicateColumnNames(result.columns.map { it.name })
     val start = offset.coerceAtLeast(0)
-    return result.rows.drop(start).take(limit.coerceAtLeast(0)).map { flattenRow(names, it) }
+    return result.rows.drop(start).take(limit.coerceAtLeast(0)).map {
+        flattenRowInternal(names, it, clip = false).row
+    }
 }
 
 internal fun previewRows(
@@ -47,7 +68,7 @@ internal fun sliceRows(
     limit: Int,
     maxBytes: Int = MCP_PAYLOAD_MAX_BYTES,
 ): ResultSlice {
-    val names = result.columns.map { it.name }
+    val names = deduplicateColumnNames(result.columns.map { it.name })
     val start = offset.coerceAtLeast(0)
     val rows = mutableListOf<JsonObject>()
     var used = 2
@@ -83,14 +104,7 @@ private fun flattenRowInternal(
 ): FlattenedRow {
     var truncated = false
     val json = buildJsonObject {
-        val used = mutableSetOf<String>()
-        columnNames.forEachIndexed { index, original ->
-            var key = original
-            var n = 2
-            while (!used.add(key)) {
-                key = "${original}_$n"
-                n++
-            }
+        columnNames.forEachIndexed { index, key ->
             put(
                 key,
                 flattenCellInternal(row.getOrElse(index) { ResultCell.Null }, clip) {

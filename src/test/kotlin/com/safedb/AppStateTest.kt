@@ -8,7 +8,9 @@ import com.safedb.model.Settings
 import com.safedb.model.TableRef
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNull
+import kotlin.test.assertTrue
 
 class AppStateTest {
     @Test
@@ -44,13 +46,15 @@ class AppStateTest {
         val state = AppState()
         state.activateDefaultConnection("c1", "public")
 
-        state.clearActiveConnectionIf("other")
+        assertFalse(state.clearActiveConnectionIf("other"))
         assertEquals("c1", state.activeConnectionId.value)
 
-        state.clearActiveConnectionIf("c1")
+        assertTrue(state.clearActiveConnectionIf("c1"))
         assertNull(state.activeConnectionId.value)
         assertEquals(SchemaSelectionIntent.Unselected, state.schemaSelection.value)
         assertNull(state.activeConnectionOrigin.value)
+
+        assertFalse(state.clearActiveConnectionIf("c1"))
     }
 
     @Test

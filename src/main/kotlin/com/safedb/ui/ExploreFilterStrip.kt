@@ -17,6 +17,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -46,11 +47,13 @@ internal fun ExploreFilterStrip(
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         filters.forEach { filter ->
-            SlicerControl(
-                filter = filter,
-                options = remember(filter.column) { optionsFor(filter.column) },
-                onSelectionChange = { onSelectionChange(filter.id, it) },
-            )
+            key(filter.id) {
+                SlicerControl(
+                    filter = filter,
+                    options = remember(filter.column, optionsFor) { optionsFor(filter.column) },
+                    onSelectionChange = { onSelectionChange(filter.id, it) },
+                )
+            }
         }
     }
 }
@@ -108,11 +111,20 @@ private fun SlicerControl(
                     onQueryChange = { query = it },
                     placeholder = "Search values",
                 )
-                MenuActionRow(
-                    text = if (selected.isEmpty()) "Clear selection" else "Select all",
-                    supportingText = "${options.size} sample values",
-                    onClick = { onSelectionChange(emptySet()) },
-                )
+                if (selected.isNotEmpty()) {
+                    MenuActionRow(
+                        text = "Select all",
+                        supportingText = "${options.size} sample values",
+                        onClick = { onSelectionChange(emptySet()) },
+                    )
+                } else {
+                    Text(
+                        "All ${options.size} sample values selected",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                    )
+                }
                 ScrollableMenuColumn {
                     if (visible.isEmpty()) {
                         Text(

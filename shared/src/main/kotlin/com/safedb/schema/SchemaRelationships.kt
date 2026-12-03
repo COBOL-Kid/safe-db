@@ -118,11 +118,14 @@ fun searchCatalogTables(
 ): List<CatalogTableMatch> {
     val needle = query.trim().lowercase()
     val visibleKeys = tables.mapTo(HashSet()) { it.schema to it.name }
+    val trimmedSchema = schemaFilter?.trim().orEmpty()
     val filtered =
-        if (schemaFilter.isNullOrBlank()) {
+        if (trimmedSchema.isEmpty()) {
             tables
         } else {
-            tables.filter { it.schema == schemaFilter }
+            tables
+                .filter { it.schema == trimmedSchema }
+                .ifEmpty { tables.filter { it.schema.equals(trimmedSchema, ignoreCase = true) } }
         }
     if (needle.isEmpty()) {
         return filtered.map { table ->

@@ -32,7 +32,7 @@ flowchart TD
 
 - `INNER JOIN` on column equality only (`a.x = b.y`). Each join column must be the leading key of an equality-capable index, or the join must be a complete foreign key ([`Validate.kt`](../shared/src/main/kotlin/com/safedb/query/Validate.kt)).
 - Filters, including nested groups, up to `MAX_FILTER_DEPTH`.
-- Optional `DISTINCT`, `GROUP BY` of columns, `ORDER BY`, and `LIMIT` (SQL Server `TOP`; Oracle and Db2 `FETCH FIRST`).
+- Optional `DISTINCT`, `GROUP BY` of columns, `ORDER BY`, and row limit (`LIMIT` or `FETCH FIRST n ROWS ONLY` in any dialect, or `TOP` on SQL Server only; compiled to the target dialect's native syntax).
 
 ## Rejected SQL
 
@@ -51,7 +51,7 @@ User-facing reasons live in [`SqlMessages.kt`](../shared/src/main/kotlin/com/saf
 - Expressions and calculations in the select list
 - Optimizer hints (`/*+ … */`)
 - MySQL executable comments (`/*! … */`); other dialects reject them as MySQL-style executable comments rather than treating them as ordinary comments
-- National string literals (`N'…'`)
+- National string literals (`N'…'`) across all five dialects
 - Comparing two columns in a predicate
 
 The validator then rejects tables in system/catalog schemas and in `blocked_schemas` from settings (`Schema 'x' is blocked`). This applies to the desktop risk preview and execution and to MCP `run_query`, `run_saved_query`, and `assess_query`. `save_query` rejects the same SQL before saving. For typed SQL, introspection omits system/catalog schemas, so naming one (`information_schema`, `sys`, `SYSCAT`) fails earlier at parse (`Schema 'x' not found.`); only `blocked_schemas` entries, which stay in the introspected catalog, reach the validator and report `Schema 'x' is blocked`.

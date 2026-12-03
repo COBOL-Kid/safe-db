@@ -229,12 +229,22 @@ fun tokenizeSql(
             }
             // N'…' is a national string literal; without this it tokenizes as identifier N plus a
             // string and fails downstream as an unsupported column comparison.
-            (c == 'N' || c == 'n') &&
-                sql.getOrNull(i + 1) == '\'' &&
-                (dialect == Dialect.Mssql ||
-                    dialect == Dialect.Postgres ||
-                    dialect == Dialect.Db2) -> {
-                val end = scanQuoted('\'', i + 1, backslashEscapes = false).end
+            (c == 'N' || c == 'n') && sql.getOrNull(i + 1) == '\'' -> {
+                val end =
+                    if (dialect == Dialect.MySql && mySqlBackslashEscapes == null) {
+                        maxOf(
+                            scanQuoted('\'', i + 1, backslashEscapes = true).end,
+                            scanQuoted('\'', i + 1, backslashEscapes = false).end,
+                        )
+                    } else {
+                        scanQuoted(
+                                '\'',
+                                i + 1,
+                                backslashEscapes =
+                                    dialect == Dialect.MySql && mySqlBackslashEscapes == true,
+                            )
+                            .end
+                    }
                 add(SqlTokenType.Error, i, end, error = SqlMessages.NATIONAL_STRING)
                 i = end
             }

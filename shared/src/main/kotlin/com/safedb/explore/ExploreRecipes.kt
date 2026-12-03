@@ -1,8 +1,48 @@
 package com.safedb.explore
 
+import com.safedb.model.ColumnCategory
 import com.safedb.model.QueryResult
 import com.safedb.model.QuerySpec
 import com.safedb.model.ResultColumn
+import com.safedb.model.TableRef
+import com.safedb.model.classifyColumn
+
+internal fun caseAlignedLabelTables(
+    columns: List<ResultColumn>,
+    tables: List<TableRef>,
+): List<TableRef> = tables.map { table ->
+    val prefix = "${table.alias}__"
+    if (columns.any { it.name.startsWith(prefix) }) {
+        table
+    } else {
+        val matchedAlias =
+            columns
+                .firstOrNull {
+                    it.name.length > prefix.length && it.name.startsWith(prefix, ignoreCase = true)
+                }
+                ?.name
+                ?.substring(0, table.alias.length)
+        if (matchedAlias != null) table.copy(alias = matchedAlias) else table
+    }
+}
+
+internal fun resolveColumnSourceTable(columnName: String, tables: List<TableRef>): String? {
+    val matchedAlias =
+        aliasPrefixOf(
+            columnName,
+            caseAlignedLabelTables(listOf(ResultColumn(columnName, "")), tables),
+        )
+    if (matchedAlias != null) {
+        return tables.firstOrNull { it.alias.equals(matchedAlias, ignoreCase = true) }?.name
+    }
+    return if ("__" !in columnName) {
+        tables.singleOrNull()?.name
+    } else {
+        val prefix = columnName.substringBefore("__", missingDelimiterValue = "")
+        val byPrefix = tables.firstOrNull { it.alias.equals(prefix, ignoreCase = true) }?.name
+        byPrefix ?: tables.singleOrNull()?.name
+    }
+}
 
 fun resolveRecipeFields(
     recipe: ExploreRecipe,
@@ -10,16 +50,15 @@ fun resolveRecipeFields(
     spec: QuerySpec,
     manual: Map<String, String> = emptyMap(),
 ): RecipeFieldMapping {
-    val labels = displayColumnLabels(sample.columns, spec.tables)
-    val tableByAlias = spec.tables.associate { it.alias to it.name }
+    val labelTables = caseAlignedLabelTables(sample.columns, spec.tables)
+    val labels = displayColumnLabels(sample.columns, labelTables)
     val candidates =
         sample.columns.map { column ->
-            val alias = column.name.substringBefore("__", missingDelimiterValue = "")
             RecipeField(
                 column = column.name,
                 label = labels[column.name] ?: displayColumnLabel(column.name),
                 dataType = column.dataType,
-                sourceTable = tableByAlias[alias],
+                sourceTable = resolveColumnSourceTable(column.name, spec.tables),
             )
         }
     val resolved = linkedMapOf<String, String>()
@@ -38,7 +77,8 @@ fun resolveRecipeFields(
             .firstOrNull { candidate ->
                 candidate.column == required.column &&
                     compatibleTypes(required.dataType, candidate.dataType) &&
-                    (required.sourceTable == null || candidate.sourceTable == required.sourceTable)
+                    (required.sourceTable == null ||
+                        candidate.sourceTable.equals(required.sourceTable, ignoreCase = true))
             }
             ?.let {
                 resolved[required.column] = it.column
@@ -47,7 +87,8 @@ fun resolveRecipeFields(
         val matches = candidates.filter { candidate ->
             candidate.label.equals(required.label, ignoreCase = true) &&
                 compatibleTypes(required.dataType, candidate.dataType) &&
-                (required.sourceTable == null || candidate.sourceTable == required.sourceTable)
+                (required.sourceTable == null ||
+                    candidate.sourceTable.equals(required.sourceTable, ignoreCase = true))
         }
         if (matches.size == 1) resolved[required.column] = matches.single().column
     }
@@ -70,10 +111,49 @@ fun ExploreRecipe.mapColumnReferences(transform: (String) -> String): ExploreRec
             requiredFields.map { field -> field.copy(column = transform(field.column)) },
     )
 
-fun remapRecipe(recipe: ExploreRecipe, mapping: Map<String, String>): ExploreRecipe =
-    recipe.mapColumnReferences { column ->
-        mapping[column] ?: column
+fun remapRecipe(recipe: ExploreRecipe, mapping: Map<String, String>): ExploreRecipe {
+    val labelCounts = recipe.requiredFields.groupingBy { it.label }.eachCount()
+    val requiredColumns = recipe.requiredFields.mapTo(mutableSetOf()) { it.column }
+    val rowFormulaIds =
+        recipe.worksheet
+            ?.calculations
+            ?.filterIsInstance<WorksheetCalculation.RowFormula>()
+            ?.mapTo(mutableSetOf()) { it.id }
+            .orEmpty()
+    val rowFormulaMapping = buildMap {
+        recipe.requiredFields.forEach { field ->
+            val target = mapping[field.column] ?: return@forEach
+            if (
+                labelCounts[field.label] == 1 &&
+                    field.label !in mapping &&
+                    field.label !in rowFormulaIds &&
+                    (field.label == field.column || field.label !in requiredColumns)
+            ) {
+                put(field.label, target)
+            }
+        }
+        putAll(mapping)
     }
+    return recipe.copy(
+        pivot = recipe.pivot?.mapColumnReferences { column -> mapping[column] ?: column },
+        worksheet =
+            recipe.worksheet?.mapColumnReferences(
+                transform = { column -> mapping[column] ?: column },
+                rowFormulaTransform = { ref -> rowFormulaMapping[ref] ?: ref },
+            ),
+        visualization =
+            recipe.visualization?.mapColumnReferences { column -> mapping[column] ?: column },
+        requiredFields =
+            recipe.requiredFields.map { field ->
+                val nextColumn = mapping[field.column] ?: field.column
+                if (nextColumn != field.column) {
+                    field.copy(column = nextColumn, sourceTable = null)
+                } else {
+                    field
+                }
+            },
+    )
+}
 
 fun recipeColumnReferences(
     pivot: ExploreConfig?,
@@ -130,7 +210,10 @@ private fun ExploreConfig.mapColumnReferences(transform: (String) -> String): Ex
             },
     )
 
-private fun WorksheetConfig.mapColumnReferences(transform: (String) -> String): WorksheetConfig =
+private fun WorksheetConfig.mapColumnReferences(
+    transform: (String) -> String,
+    rowFormulaTransform: (String) -> String = transform,
+): WorksheetConfig =
     copy(
         groups = groups.map { it.copy(column = transform(it.column)) },
         sorts =
@@ -145,7 +228,8 @@ private fun WorksheetConfig.mapColumnReferences(transform: (String) -> String): 
                 when (calculation) {
                     is WorksheetCalculation.RowFormula ->
                         calculation.copy(
-                            formula = mapFormulaReferences(calculation.formula, transform),
+                            formula =
+                                mapFormulaReferences(calculation.formula, rowFormulaTransform),
                         )
                     is WorksheetCalculation.Aggregate ->
                         calculation.copy(
@@ -197,20 +281,18 @@ private fun mapFormulaReferences(formula: String, transform: (String) -> String)
         "[${transform(reference)}]"
     }
 
-private fun isNumericDataType(raw: String): Boolean =
-    listOf("int", "decimal", "numeric", "number", "real", "double", "float", "money")
-        .any(raw.lowercase()::contains)
-
-private fun dataTypeFamily(raw: String): String {
-    val type = raw.lowercase()
-    return when {
-        isNumericDataType(raw) -> "number"
-        listOf("date", "time").any(type::contains) -> "temporal"
-        listOf("bool", "bit").any(type::contains) -> "boolean"
-        listOf("binary", "blob", "byte", "varbinary").any(type::contains) -> "binary"
-        else -> "text"
+private fun dataTypeFamily(raw: String): String =
+    when (classifyColumn(raw)) {
+        ColumnCategory.Integer,
+        ColumnCategory.Decimal -> "number"
+        ColumnCategory.Date,
+        ColumnCategory.DateTime -> "temporal"
+        ColumnCategory.Bool -> "boolean"
+        ColumnCategory.Binary -> "binary"
+        ColumnCategory.Json,
+        ColumnCategory.Text,
+        ColumnCategory.Other -> "text"
     }
-}
 
 fun recipeCandidateColumns(field: RecipeField, columns: List<ResultColumn>): List<ResultColumn> =
     columns.filter {

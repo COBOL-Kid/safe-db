@@ -1,5 +1,6 @@
 package com.safedb.mcp
 
+import com.safedb.adapter.ConnectionFailedException
 import com.safedb.explore.ExploreConfig
 import com.safedb.explore.ExploreMode
 import com.safedb.explore.ExploreRecipe
@@ -9,6 +10,8 @@ import com.safedb.model.ColumnInfo
 import com.safedb.model.Dialect
 import com.safedb.model.Schema
 import com.safedb.model.TableInfo
+import com.safedb.secrets.PasswordNotFoundException
+import com.safedb.service.ConnectionNotFoundException
 import io.modelcontextprotocol.kotlin.sdk.client.Client
 import io.modelcontextprotocol.kotlin.sdk.types.GetPromptRequest
 import io.modelcontextprotocol.kotlin.sdk.types.GetPromptRequestParams
@@ -17,14 +20,18 @@ import io.modelcontextprotocol.kotlin.sdk.types.ListPromptsRequest
 import io.modelcontextprotocol.kotlin.sdk.types.ListResourceTemplatesRequest
 import io.modelcontextprotocol.kotlin.sdk.types.ListResourcesRequest
 import io.modelcontextprotocol.kotlin.sdk.types.McpException
+import io.modelcontextprotocol.kotlin.sdk.types.RPCError
 import io.modelcontextprotocol.kotlin.sdk.types.ReadResourceRequest
 import io.modelcontextprotocol.kotlin.sdk.types.ReadResourceRequestParams
 import io.modelcontextprotocol.kotlin.sdk.types.TextContent
 import io.modelcontextprotocol.kotlin.sdk.types.TextResourceContents
+import java.io.ByteArrayOutputStream
+import java.io.PrintStream
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
@@ -100,6 +107,7 @@ class McpResourcesAndPromptsTest {
                 assertFailsWith<McpException> {
                     client.readText("safedb://connections/missing/tables")
                 }
+            assertEquals(RPCError.ErrorCode.RESOURCE_NOT_FOUND, missingConnection.code)
             assertEquals("Connection not found", missingConnection.message)
         }
     }
@@ -157,6 +165,7 @@ class McpResourcesAndPromptsTest {
                 assertFailsWith<McpException> {
                     client.readText("safedb://results/missing/summary")
                 }
+            assertEquals(RPCError.ErrorCode.RESOURCE_NOT_FOUND, missing.code)
             assertEquals("Result not found", missing.message)
         }
     }
@@ -256,6 +265,96 @@ class McpResourcesAndPromptsTest {
             assertEquals("true", tables.getValue("truncated").jsonPrimitive.content)
             assertFalse(tables.containsKey("next_offset"))
         }
+    }
+
+    @Test
+    fun connectionTablesResourceMapsConnectionAndCredentialFailures(): Unit = runBlocking {
+        val service = resourcesService()
+        withTempMcpClient(service) { client ->
+            service.schemaError = ConnectionNotFoundException()
+            val notFound =
+                assertFailsWith<McpException> { client.readText("safedb://connections/c1/tables") }
+            assertEquals(RPCError.ErrorCode.RESOURCE_NOT_FOUND, notFound.code)
+            assertEquals("Connection not found", notFound.message)
+
+            service.schemaError = ConnectionFailedException("TLS handshake failed")
+            val failed =
+                assertFailsWith<McpException> { client.readText("safedb://connections/c1/tables") }
+            assertEquals(-32003, failed.code)
+            assertEquals("TLS handshake failed", failed.message)
+            assertEquals(
+                "connection_failed",
+                failed.data?.jsonObject?.get("error")?.jsonPrimitive?.content,
+            )
+
+            service.schemaError =
+                PasswordNotFoundException("Password not found for this connection.")
+            val missingPassword =
+                assertFailsWith<McpException> { client.readText("safedb://connections/c1/tables") }
+            assertEquals(-32003, missingPassword.code)
+            assertEquals("Password not found for this connection.", missingPassword.message)
+            assertEquals(
+                "connection_failed",
+                missingPassword.data?.jsonObject?.get("error")?.jsonPrimitive?.content,
+            )
+
+            val toolMissingPassword = client.callTool("list_tables", mapOf("connection_id" to "c1"))
+            assertTrue(toolMissingPassword.isError == true)
+            val toolError =
+                Json.parseToJsonElement((toolMissingPassword.content.single() as TextContent).text)
+                    .jsonObject
+            assertEquals(ERROR_CONNECTION, toolError.getValue("error").jsonPrimitive.content)
+            assertEquals(
+                "Password not found for this connection.",
+                toolError.getValue("message").jsonPrimitive.content,
+            )
+        }
+    }
+
+    @Test
+    fun resourcesSanitizeUnexpectedErrorsAndLogOnlyClassName(): Unit = runBlocking {
+        val stderrBuffer = ByteArrayOutputStream()
+        val previousErr = System.err
+        System.setErr(PrintStream(stderrBuffer))
+        try {
+            val failingListService =
+                object : RecordingSafeDbService() {
+                    override suspend fun listConnections() =
+                        throw IllegalStateException("/secret/connections.json token=abc")
+                }
+            withTempMcpClient(failingListService) { client ->
+                val listError =
+                    assertFailsWith<McpException> { client.readText(CONNECTIONS_RESOURCE_URI) }
+                assertEquals(RPCError.ErrorCode.INTERNAL_ERROR, listError.code)
+                assertEquals("Failed to list connections", listError.message)
+                assertNull(listError.data)
+                assertFalse(listError.message.orEmpty().contains("/secret"))
+                assertFalse(listError.message.orEmpty().contains("token=abc"))
+            }
+
+            val failingSchemaService =
+                resourcesService().apply {
+                    schemaError = IllegalStateException("/secret/schema.json token=xyz")
+                }
+            withTempMcpClient(failingSchemaService) { client ->
+                val tablesError =
+                    assertFailsWith<McpException> {
+                        client.readText("safedb://connections/c1/tables")
+                    }
+                assertEquals(RPCError.ErrorCode.INTERNAL_ERROR, tablesError.code)
+                assertEquals("Failed to read connection tables", tablesError.message)
+                assertNull(tablesError.data)
+                assertFalse(tablesError.message.orEmpty().contains("/secret"))
+                assertFalse(tablesError.message.orEmpty().contains("token=xyz"))
+            }
+        } finally {
+            System.setErr(previousErr)
+        }
+        val logged = stderrBuffer.toString(Charsets.UTF_8)
+        assertTrue(logged.contains("IllegalStateException"))
+        assertFalse(logged.contains("/secret/"))
+        assertFalse(logged.contains("token=abc"))
+        assertFalse(logged.contains("token=xyz"))
     }
 }
 

@@ -378,6 +378,48 @@ class QueryCoreTest {
     }
 
     @Test
+    fun planUnavailableConfirmationTrimsTrailingPeriodsWithoutDoubleDots() = runBlocking {
+        val cases =
+            listOf(
+                "SHOWPLAN permission was denied in database 'safedb_ssl'." to
+                    "Query plan assessment is unavailable: SHOWPLAN permission was denied in database 'safedb_ssl'. Confirm to run with read-only, row-limit, and timeout safeguards.",
+                "planner failed..." to
+                    "Query plan assessment is unavailable: planner failed. Confirm to run with read-only, row-limit, and timeout safeguards.",
+                "  timed out.  " to
+                    "Query plan assessment is unavailable: timed out. Confirm to run with read-only, row-limit, and timeout safeguards.",
+                "..." to
+                    "Query plan assessment is unavailable: plan check failed. Confirm to run with read-only, row-limit, and timeout safeguards.",
+                "   " to
+                    "Query plan assessment is unavailable: plan check failed. Confirm to run with read-only, row-limit, and timeout safeguards.",
+            )
+        for ((rawMessage, expected) in cases) {
+            val runner =
+                StubRunner(
+                    explainResult =
+                        ExplainResult.Unavailable(
+                            PlanUnavailableReason.PermissionDenied,
+                            rawMessage,
+                        ),
+                )
+            val outcome =
+                runQueryCore(
+                    runner,
+                    sampleConnection(),
+                    sampleSpec(),
+                    sampleSchema(),
+                    Settings.default(),
+                )
+            val confirmation =
+                assertIs<QueryError.ConfirmationRequired>(
+                    assertIs<QueryCoreOutcome.Failure>(outcome).error.error,
+                )
+            val actual = confirmation.requirement.reasons.single().message
+            assertEquals(expected, actual)
+            assertFalse(".." in actual, actual)
+        }
+    }
+
+    @Test
     fun highOptimizerCostDoesNotRequireConfirmation() = runBlocking {
         val runner =
             StubRunner(

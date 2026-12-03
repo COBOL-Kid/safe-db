@@ -75,8 +75,14 @@ internal class SchemaMapViewModel {
         viewport.setZoom(target, anchor)
     }
 
-    fun fit(contentBounds: Rect, viewport: Size, padding: Float = CANVAS_DEFAULT_PADDING) {
-        this.viewport.fit(contentBounds, viewport, padding)
+    fun fit(
+        contentBounds: Rect,
+        viewport: Size,
+        padding: Float = CANVAS_DEFAULT_PADDING,
+        topPadding: Float = padding,
+        bottomPadding: Float = padding,
+    ) {
+        this.viewport.fit(contentBounds, viewport, padding, topPadding, bottomPadding)
     }
 
     fun focus(nodeBounds: Rect, viewport: Size) {

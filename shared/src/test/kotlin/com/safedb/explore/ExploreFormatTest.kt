@@ -1,10 +1,13 @@
 package com.safedb.explore
 
+import com.safedb.model.BinaryValue
+import com.safedb.model.ResultCell
 import java.math.BigDecimal
 import java.util.Locale
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class ExploreFormatTest {
@@ -79,6 +82,70 @@ class ExploreFormatTest {
         assertEquals("1.234.567,5", germany.format(BigDecimal("1234567.500")))
         assertEquals("0.12345678", us.format(BigDecimal("0.123456785")))
         assertEquals("0.1234568", us.format(BigDecimal("0.123456795")))
+    }
+
+    @Test
+    fun formatWorksheetCellNumberReturnsFormattedStringOnlyForFiniteNumericAndNonAuto() {
+        val numberFormat = PivotNumberFormat(kind = NumberFormatKind.Number, decimals = 2)
+        assertNull(formatWorksheetCellNumber(ResultCell.IntegerCell(1234), null))
+        assertNull(
+            formatWorksheetCellNumber(
+                ResultCell.IntegerCell(1234),
+                PivotNumberFormat(kind = NumberFormatKind.Auto),
+            ),
+        )
+        assertNull(formatWorksheetCellNumber(ResultCell.Null, numberFormat))
+        assertNull(formatWorksheetCellNumber(ResultCell.text("123.45"), numberFormat))
+        assertNull(formatWorksheetCellNumber(ResultCell.BoolCell(true), numberFormat))
+        assertNull(
+            formatWorksheetCellNumber(
+                ResultCell.BinaryCell(BinaryValue("AQID", truncated = false)),
+                numberFormat,
+            ),
+        )
+        assertNull(formatWorksheetCellNumber(ResultCell.FloatCell(Double.NaN), numberFormat))
+        assertNull(
+            formatWorksheetCellNumber(ResultCell.FloatCell(Double.POSITIVE_INFINITY), numberFormat),
+        )
+        assertNull(
+            formatWorksheetCellNumber(ResultCell.FloatCell(Double.NEGATIVE_INFINITY), numberFormat),
+        )
+
+        val previous = Locale.getDefault()
+        Locale.setDefault(Locale.US)
+        try {
+            assertEquals(
+                "1,234.00",
+                formatWorksheetCellNumber(ResultCell.IntegerCell(1234), numberFormat),
+            )
+            assertEquals(
+                "12.34%",
+                formatWorksheetCellNumber(
+                    ResultCell.FloatCell(0.1234),
+                    PivotNumberFormat(kind = NumberFormatKind.Percent, decimals = 2),
+                ),
+            )
+            assertEquals(
+                "$1,234.50",
+                formatWorksheetCellNumber(
+                    ResultCell.FloatCell(1234.5),
+                    PivotNumberFormat(
+                        kind = NumberFormatKind.Currency,
+                        decimals = 2,
+                        currencyCode = "USD",
+                    ),
+                ),
+            )
+            assertEquals(
+                "1.23E3",
+                formatWorksheetCellNumber(
+                    ResultCell.FloatCell(1234.5),
+                    PivotNumberFormat(kind = NumberFormatKind.Scientific, decimals = 2),
+                ),
+            )
+        } finally {
+            Locale.setDefault(previous)
+        }
     }
 
     private fun fmt(

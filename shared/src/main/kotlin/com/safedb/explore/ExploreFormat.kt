@@ -1,5 +1,6 @@
 package com.safedb.explore
 
+import com.safedb.model.ResultCell
 import java.math.BigDecimal
 import java.math.RoundingMode
 import java.text.DecimalFormat
@@ -34,4 +35,19 @@ fun formatExploreNumber(value: BigDecimal, format: PivotNumberFormat): String {
         NumberFormatKind.Scientific ->
             DecimalFormat("0.${"0".repeat(decimals)}E0", symbols).format(value)
     }
+}
+
+fun formatWorksheetCellNumber(value: ResultCell, format: PivotNumberFormat?): String? {
+    val applied = format ?: return null
+    if (applied.kind == NumberFormatKind.Auto) return null
+    // BigDecimal has no NaN or infinity, so non-finite doubles return null so GUI/CSV/HTML callers
+    // fall back to their plain rendering.
+    val number =
+        when (value) {
+            is ResultCell.IntegerCell -> BigDecimal.valueOf(value.value)
+            is ResultCell.FloatCell ->
+                value.value.takeIf(Double::isFinite)?.let(BigDecimal::valueOf)
+            else -> null
+        } ?: return null
+    return formatExploreNumber(number, applied)
 }

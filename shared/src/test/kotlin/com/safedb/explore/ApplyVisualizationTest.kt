@@ -953,9 +953,29 @@ class ApplyVisualizationTest {
         assertTrue(nullPrimaryPreview.series.all { it.axis == ValueAxis.Primary })
         assertTrue(nullPrimaryPreview.marks.all { it.axis == ValueAxis.Primary })
 
+        val mixedPrimaryAndSecondary =
+            QueryResult(
+                columns = allNullPrimary.columns,
+                rows =
+                    listOf(
+                        listOf(
+                            ResultCell.text("pending"),
+                            ResultCell.Null,
+                            ResultCell.IntegerCell(10),
+                        ),
+                        listOf(
+                            ResultCell.text("shipped"),
+                            ResultCell.IntegerCell(50),
+                            ResultCell.IntegerCell(20),
+                        ),
+                    ),
+                rowCount = 2,
+                truncated = false,
+                warnings = emptyList(),
+            )
         val valueFilteredPreview =
             applyVisualization(
-                sample(),
+                mixedPrimaryAndSecondary,
                 dualConfig.copy(
                     filters =
                         listOf(
@@ -963,14 +983,15 @@ class ApplyVisualizationTest {
                                 id = "f1",
                                 column = "status",
                                 label = "status",
-                                measureAlias = "avg_amount",
-                                op = ValueFilterOp.GreaterThan,
-                                value = "999999",
+                                measureAlias = "sum_score",
+                                op = ValueFilterOp.LessThan,
+                                value = "15",
                             ),
                         ),
                 ),
             )
         assertFalse(valueFilteredPreview.hasSecondaryAxis)
+        assertEquals(listOf("pending"), valueFilteredPreview.categories)
         assertTrue(valueFilteredPreview.series.isNotEmpty())
         assertTrue(valueFilteredPreview.series.all { it.axis == ValueAxis.Primary })
         assertTrue(valueFilteredPreview.marks.all { it.axis == ValueAxis.Primary })
@@ -1010,6 +1031,314 @@ class ApplyVisualizationTest {
         assertTrue(topNPreview.series.isNotEmpty())
         assertTrue(topNPreview.series.all { it.axis == ValueAxis.Primary })
         assertTrue(topNPreview.marks.all { it.axis == ValueAxis.Primary })
+    }
+
+    @Test
+    fun valueFilterGroupsByFilterColumnBeforeAggregationAndExcludesNullAggregates() {
+        val multiSeriesSample =
+            QueryResult(
+                columns =
+                    listOf(
+                        ResultColumn("shipping_city", "varchar"),
+                        ResultColumn("status", "varchar"),
+                        ResultColumn("total", "decimal"),
+                    ),
+                rows =
+                    listOf(
+                        listOf(
+                            ResultCell.text("Austin"),
+                            ResultCell.text("shipped"),
+                            ResultCell.IntegerCell(100),
+                        ),
+                        listOf(
+                            ResultCell.text("Boston"),
+                            ResultCell.text("shipped"),
+                            ResultCell.IntegerCell(90),
+                        ),
+                        listOf(
+                            ResultCell.text("Austin"),
+                            ResultCell.text("pending"),
+                            ResultCell.IntegerCell(50),
+                        ),
+                        listOf(
+                            ResultCell.text("Boston"),
+                            ResultCell.text("pending"),
+                            ResultCell.IntegerCell(40),
+                        ),
+                        listOf(
+                            ResultCell.text("Chicago"),
+                            ResultCell.text("canceled"),
+                            ResultCell.IntegerCell(20),
+                        ),
+                        listOf(
+                            ResultCell.text("Denver"),
+                            ResultCell.text("refunded"),
+                            ResultCell.Null,
+                        ),
+                    ),
+                rowCount = 6,
+                truncated = false,
+                warnings = emptyList(),
+            )
+        val totalMeasure = VisualizationMeasure("sum_total", MeasureFn.Sum, "total", "Sum total")
+        val avgMeasure = VisualizationMeasure("avg_total", MeasureFn.Avg, "total", "Avg total")
+
+        // Filter on series column: Top 2 statuses by Sum total keeps all cities for shipped and
+        // pending.
+        val topStatuses =
+            applyVisualization(
+                multiSeriesSample,
+                VisualizationConfig(
+                    chartType = ChartType.Bar,
+                    x = VisualizationField("shipping_city"),
+                    series = VisualizationField("status"),
+                    values = listOf(totalMeasure),
+                    filters =
+                        listOf(
+                            PivotFilter.Value(
+                                id = "f-status",
+                                column = "status",
+                                label = "Status",
+                                measureAlias = "sum_total",
+                                op = ValueFilterOp.Top,
+                                count = 2,
+                            ),
+                        ),
+                ),
+            )
+        assertEquals(setOf("pending", "shipped"), topStatuses.series.map { it.label }.toSet())
+        assertEquals(listOf("Austin", "Boston"), topStatuses.categories)
+        assertEquals(4, topStatuses.marks.size)
+
+        // Filter on X column: Top 2 cities by Sum total across all series.
+        val topCities =
+            applyVisualization(
+                multiSeriesSample,
+                VisualizationConfig(
+                    chartType = ChartType.Bar,
+                    x = VisualizationField("shipping_city"),
+                    series = VisualizationField("status"),
+                    values = listOf(totalMeasure),
+                    filters =
+                        listOf(
+                            PivotFilter.Value(
+                                id = "f-city",
+                                column = "shipping_city",
+                                label = "City",
+                                measureAlias = "sum_total",
+                                op = ValueFilterOp.Top,
+                                count = 2,
+                            ),
+                        ),
+                ),
+            )
+        assertEquals(listOf("Austin", "Boston"), topCities.categories)
+        assertEquals(setOf("pending", "shipped"), topCities.series.map { it.label }.toSet())
+
+        // Null-aggregate groups (Denver where avg_total is Null) are excluded from Top and
+        // GreaterThan.
+        val excludeNullTop =
+            applyVisualization(
+                multiSeriesSample,
+                VisualizationConfig(
+                    chartType = ChartType.Bar,
+                    x = VisualizationField("shipping_city"),
+                    values = listOf(avgMeasure),
+                    filters =
+                        listOf(
+                            PivotFilter.Value(
+                                id = "f-top-all",
+                                column = "shipping_city",
+                                label = "City",
+                                measureAlias = "avg_total",
+                                op = ValueFilterOp.Top,
+                                count = 10,
+                            ),
+                        ),
+                ),
+            )
+        assertEquals(listOf("Austin", "Boston", "Chicago"), excludeNullTop.categories)
+
+        val excludeNullGt =
+            applyVisualization(
+                multiSeriesSample,
+                VisualizationConfig(
+                    chartType = ChartType.Bar,
+                    x = VisualizationField("shipping_city"),
+                    values = listOf(avgMeasure),
+                    filters =
+                        listOf(
+                            PivotFilter.Value(
+                                id = "f-gt",
+                                column = "shipping_city",
+                                label = "City",
+                                measureAlias = "avg_total",
+                                op = ValueFilterOp.GreaterThan,
+                                value = "0",
+                            ),
+                        ),
+                ),
+            )
+        assertEquals(listOf("Austin", "Boston", "Chicago"), excludeNullGt.categories)
+    }
+
+    @Test
+    fun numericAndBinnedSeriesSortNumerically() {
+        val sample =
+            QueryResult(
+                columns =
+                    listOf(
+                        ResultColumn("cat", "varchar"),
+                        ResultColumn("int_series", "int"),
+                        ResultColumn("dec_text_series", "decimal"),
+                    ),
+                rows =
+                    listOf(
+                        listOf(
+                            ResultCell.text("A"),
+                            ResultCell.IntegerCell(10),
+                            ResultCell.text("100.1"),
+                        ),
+                        listOf(
+                            ResultCell.text("A"),
+                            ResultCell.IntegerCell(2),
+                            ResultCell.text("25.5"),
+                        ),
+                        listOf(
+                            ResultCell.text("A"),
+                            ResultCell.IntegerCell(1),
+                            ResultCell.text("9.2"),
+                        ),
+                    ),
+                rowCount = 3,
+                truncated = false,
+                warnings = emptyList(),
+            )
+
+        val intSeries =
+            applyVisualization(
+                sample,
+                VisualizationConfig(
+                    chartType = ChartType.Bar,
+                    x = VisualizationField("cat"),
+                    series = VisualizationField("int_series"),
+                    values = listOf(VisualizationMeasure.countRows()),
+                ),
+            )
+        assertEquals(listOf("1", "2", "10"), intSeries.series.map { it.label })
+
+        val decTextSeries =
+            applyVisualization(
+                sample,
+                VisualizationConfig(
+                    chartType = ChartType.Bar,
+                    x = VisualizationField("cat"),
+                    series = VisualizationField("dec_text_series"),
+                    values = listOf(VisualizationMeasure.countRows()),
+                ),
+            )
+        assertEquals(listOf("9.2", "25.5", "100.1"), decTextSeries.series.map { it.label })
+
+        val binnedSeries =
+            applyVisualization(
+                sample,
+                VisualizationConfig(
+                    chartType = ChartType.Bar,
+                    x = VisualizationField("cat"),
+                    series =
+                        VisualizationField(
+                            "dec_text_series",
+                            grouping = PivotGrouping.NumberBin("0.5"),
+                        ),
+                    values = listOf(VisualizationMeasure.countRows()),
+                ),
+            )
+        assertEquals(
+            listOf("9 – 9.5", "25.5 – 26", "100 – 100.5"),
+            binnedSeries.series.map { it.label },
+        )
+    }
+
+    @Test
+    fun barCategorySortUsesExploreBucketOrderAndSkipsNonFiniteOverflowMarks() {
+        val sample =
+            QueryResult(
+                columns =
+                    listOf(
+                        ResultColumn("dt", "date"),
+                        ResultColumn("bin_x", "decimal"),
+                        ResultColumn("amount", "decimal"),
+                    ),
+                rows =
+                    listOf(
+                        listOf(
+                            ResultCell.text("2026-04-01"),
+                            ResultCell.text("105"),
+                            ResultCell.IntegerCell(10),
+                        ),
+                        listOf(
+                            ResultCell.text("2026-02-01"),
+                            ResultCell.text("25"),
+                            ResultCell.IntegerCell(20),
+                        ),
+                        listOf(
+                            ResultCell.text("2026-01-01"),
+                            ResultCell.text("5"),
+                            ResultCell.IntegerCell(30),
+                        ),
+                    ),
+                rowCount = 3,
+                truncated = false,
+                warnings = emptyList(),
+            )
+        val monthBar =
+            applyVisualization(
+                sample,
+                VisualizationConfig(
+                    chartType = ChartType.Bar,
+                    x =
+                        VisualizationField(
+                            "dt",
+                            grouping = PivotGrouping.Date(DateGroupUnit.Month),
+                        ),
+                    values = listOf(VisualizationMeasure.countRows()),
+                    sort = VisualizationSort(VisualizationSortTarget.Category, SortDir.Asc),
+                ),
+            )
+        assertEquals(listOf("Jan 2026", "Feb 2026", "Apr 2026"), monthBar.categories)
+
+        val binBar =
+            applyVisualization(
+                sample,
+                VisualizationConfig(
+                    chartType = ChartType.Bar,
+                    x = VisualizationField("bin_x", grouping = PivotGrouping.NumberBin("10")),
+                    values = listOf(VisualizationMeasure.countRows()),
+                    sort = VisualizationSort(VisualizationSortTarget.Category, SortDir.Asc),
+                ),
+            )
+        assertEquals(listOf("0 – 10", "20 – 30", "100 – 110"), binBar.categories)
+
+        val hugeSample =
+            QueryResult(
+                columns = listOf(ResultColumn("x", "decimal"), ResultColumn("y", "decimal")),
+                rows = listOf(listOf(ResultCell.IntegerCell(1), ResultCell.text("1e309"))),
+                rowCount = 1,
+                truncated = false,
+                warnings = emptyList(),
+            )
+        val overflowed =
+            applyVisualization(
+                hugeSample,
+                VisualizationConfig(
+                    chartType = ChartType.Scatter,
+                    x = VisualizationField("x"),
+                    values =
+                        listOf(VisualizationMeasure("y", MeasureFn.Sum, "y", aggregate = false)),
+                ),
+            )
+        assertTrue(overflowed.marks.isEmpty())
+        assertTrue(overflowed.warnings.any { it.contains("non-finite") })
     }
 
     private fun sample() =

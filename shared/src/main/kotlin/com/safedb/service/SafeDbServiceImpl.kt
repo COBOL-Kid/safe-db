@@ -140,6 +140,18 @@ internal constructor(
             }
             throw IllegalStateException(error.message ?: error.toString())
         }
+        val settings = settingsStore.load()
+        val clearsDefault = settings.defaultConnectionId == id
+        val clearsHistory = id in settings.lastSelectedSchemas
+        if (clearsDefault || clearsHistory) {
+            settingsStore.save(
+                settings.copy(
+                    defaultConnectionId = if (clearsDefault) null else settings.defaultConnectionId,
+                    defaultSchema = if (clearsDefault) null else settings.defaultSchema,
+                    lastSelectedSchemas = settings.lastSelectedSchemas - id,
+                ),
+            )
+        }
     }
 
     override suspend fun lockCredentials() {

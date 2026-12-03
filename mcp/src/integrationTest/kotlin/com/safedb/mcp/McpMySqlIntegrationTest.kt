@@ -11,7 +11,9 @@ import kotlin.test.assertEquals
 import kotlin.test.assertNotEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
@@ -24,7 +26,10 @@ class McpMySqlIntegrationTest {
     @Test
     fun mysqlToolsUseSavedConnectionAndKeepCredentialsPrivate() = runBlocking {
         IntegrationAssumptions.assumeMysqlAvailable()
-        val dataDir = Files.createTempDirectory("safedb-mcp-mysql-integration")
+        val dataDir =
+            withContext(Dispatchers.IO) {
+                Files.createTempDirectory("safedb-mcp-mysql-integration")
+            }
         val resultsDir = dataDir.resolve("results")
         val connection =
             IntegrationAssumptions.mysqlConnectionDef(
@@ -151,7 +156,8 @@ class McpMySqlIntegrationTest {
     @Test
     fun mysqlRunQueryKeepsLargeLimitsAndReadsTemporalValuesAsText() = runBlocking {
         IntegrationAssumptions.assumeMysqlAvailable()
-        val dataDir = Files.createTempDirectory("safedb-mcp-mysql-limits")
+        val dataDir =
+            withContext(Dispatchers.IO) { Files.createTempDirectory("safedb-mcp-mysql-limits") }
         val connection =
             IntegrationAssumptions.mysqlConnectionDef(
                 id = "mcp-integration-mysql-limits",

@@ -22,6 +22,7 @@ import com.safedb.explore.applyVisualization
 import com.safedb.explore.applyWorksheet
 import com.safedb.explore.displayColumnLabels
 import com.safedb.explore.exploreSpecHash
+import com.safedb.explore.formatWorksheetCellNumber
 import com.safedb.explore.pivotCellKey
 import com.safedb.explore.pivotCellLineageKey
 import com.safedb.explore.projectWorksheetTable
@@ -265,6 +266,9 @@ class ExploreViewModel(
     }
 
     private fun applyRecipe(recipe: ExploreRecipe, debounceMs: Long) {
+        previewTasks.values.forEach { it.cancel() }
+        loadingModes = emptySet()
+        previewErrors = emptyMap()
         val worksheetWasReplaced =
             recipe.worksheet?.let { replacement -> replacement != workspace.worksheet } == true
         val visualizationWasReplaced =
@@ -461,8 +465,16 @@ class ExploreViewModel(
                     if (projection.hasRowLabels) {
                         add(row.rowLabel?.let(ResultCell::text) ?: ResultCell.Null)
                     }
-                    row.cells.forEach { cell ->
-                        add(cell.error?.let { ResultCell.text("Error: $it") } ?: cell.value)
+                    row.cells.forEachIndexed { index, cell ->
+                        add(
+                            cell.error?.let { ResultCell.text("Error: $it") }
+                                ?: formatWorksheetCellNumber(
+                                        cell.value,
+                                        projection.columns.getOrNull(index)?.numberFormat,
+                                    )
+                                    ?.let(ResultCell::text)
+                                ?: cell.value,
+                        )
                     }
                 }
             }

@@ -19,6 +19,7 @@ import com.safedb.explore.VisualizationField
 import com.safedb.explore.VisualizationMeasure
 import com.safedb.explore.displayColumnLabel
 import com.safedb.explore.displayColumnLabels
+import com.safedb.explore.normalizeMeasureAxes
 import com.safedb.model.ColumnCategory
 import com.safedb.model.QueryResult
 import com.safedb.model.TableRef
@@ -510,15 +511,4 @@ internal fun visualizationOptionsSummary(
         ChartType.Kpi -> if (config.values.isNotEmpty()) "Format & title" else "Title & display"
         ChartType.Auto,
         null -> "Title & display"
-    }
-
-internal fun normalizeMeasureAxes(
-    values: List<VisualizationMeasure>,
-): List<VisualizationMeasure> =
-    if (values.none { it.axis == ValueAxis.Primary }) {
-        values.mapIndexed { index, measure ->
-            if (index == 0) measure.copy(axis = ValueAxis.Primary) else measure
-        }
-    } else {
-        values
     }

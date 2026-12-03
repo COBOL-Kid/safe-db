@@ -13,6 +13,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import com.safedb.ActiveConnectionOrigin
 import com.safedb.AppRoute
 import com.safedb.AppState
 import com.safedb.SchemaSelectionIntent
@@ -59,12 +60,14 @@ internal fun AppShellContent(
     val settingsOpen by appState.settingsOpen.collectAsState()
     val initialLoading by viewModel.initialLoading.collectAsState()
     val activeConnectionId by appState.activeConnectionId.collectAsState()
+    val activeConnectionOrigin by appState.activeConnectionOrigin.collectAsState()
     val connectionFormRequest by appState.connectionFormRequest.collectAsState()
     val schemaSelection by appState.schemaSelection.collectAsState()
     val settings by viewModel.settings.settings.collectAsState()
     val schemaHistoryError by viewModel.settings.schemaHistoryError.collectAsState()
     val connections by viewModel.connections.connections.collectAsState()
     val recipeApplyNotice by viewModel.recipeApplyNotice.collectAsState()
+    val queryRestoreError by viewModel.queryRestoreError.collectAsState()
     val isDark = settings.isDark()
     val activeConnection = connections.firstOrNull { it.id == activeConnectionId }
     val databaseReachability by viewModel.databaseReachability.collectAsState()
@@ -81,8 +84,10 @@ internal fun AppShellContent(
     // bound to the connection it was built against, so letting any other surface switch underneath
     // it would leave a canvas that can be run against a database it was never written for.
     var pendingConnectionSwitch by remember { mutableStateOf<PendingConnectionSwitch?>(null) }
+    var defaultLocationCancelSignal by remember { mutableStateOf(0) }
 
     fun switchConnection(target: ConnectionDef, thenNavigate: AppRoute? = null) {
+        viewModel.cancelPendingQueryRestore()
         viewModel.query.clear()
         viewModel.dismissRecipeApplyNotice()
         pendingConnectionSwitch = null
@@ -102,7 +107,8 @@ internal fun AppShellContent(
             )
         when {
             plan.awaitConfirm ->
-                pendingConnectionSwitch = PendingConnectionSwitch(target, plan.navigateOnCommit)
+                pendingConnectionSwitch =
+                    PendingConnectionSwitch.SelectConnection(target, plan.navigateOnCommit)
             plan.switchNow -> switchConnection(target, plan.navigateOnCommit)
             else -> plan.navigateOnCommit?.let(appState::navigate)
         }
@@ -111,17 +117,11 @@ internal fun AppShellContent(
     val schemaHandlers =
         rawSchemaHandlers.copy(onConnectionSelected = { target -> selectConnection(target) })
 
-    ConnectionSwitchConfirmDialog(
-        pending = pendingConnectionSwitch,
-        onConfirm = { switch -> switchConnection(switch.target, switch.thenNavigate) },
-        onCancel = { pendingConnectionSwitch = null },
-    )
-
     fun restoreQuery(connectionId: String, spec: QuerySpec) {
         val restoredSelection = resolveQuerySchemaSelection(spec)
-        appState.setActiveConnection(connectionId, restoredSelection)
         viewModel.restoreQueryForConnection(connectionId, spec, restoredSelection) { restored ->
-            if (restored) {
+            if (restored && viewModel.connections.connections.value.any { it.id == connectionId }) {
+                appState.setActiveConnection(connectionId, restoredSelection)
                 appState.navigate(AppRoute.Builder)
             }
         }
@@ -136,6 +136,61 @@ internal fun AppShellContent(
         },
         onDefaultLocationCleared = appState::clearDefaultConnection,
         onClose = appState::closeSettings,
+        confirmDefaultLocationSwitch = { targetConnectionId ->
+            shouldConfirmDefaultLocationSwitch(
+                activeConnectionId = activeConnectionId,
+                activeConnectionOrigin = activeConnectionOrigin,
+                hasDraft = viewModel.query.canvasTables.isNotEmpty(),
+                targetConnectionId = targetConnectionId,
+            )
+        },
+        onRequestDefaultLocationChange = { connectionId, schema ->
+            val target = connections.firstOrNull { it.id == connectionId }
+            if (target != null) {
+                pendingConnectionSwitch =
+                    PendingConnectionSwitch.ChangeDefaultLocation(target, schema)
+            }
+        },
+        onRequestDefaultLocationClear = {
+            pendingConnectionSwitch = PendingConnectionSwitch.ClearDefaultLocation
+        },
+        defaultLocationCancelSignal = defaultLocationCancelSignal,
+    )
+
+    // Render after SettingsPanel so the confirmation modal stacks above the Settings dialog.
+    ConnectionSwitchConfirmDialog(
+        pending = pendingConnectionSwitch,
+        onConfirm = { switch ->
+            when (switch) {
+                is PendingConnectionSwitch.SelectConnection ->
+                    switchConnection(switch.target, switch.thenNavigate)
+                is PendingConnectionSwitch.ChangeDefaultLocation -> {
+                    pendingConnectionSwitch = null
+                    viewModel.settings.saveDefaultLocation(switch.target.id, switch.schema) {
+                        viewModel.query.clear()
+                        viewModel.dismissRecipeApplyNotice()
+                        appState.activateDefaultConnection(switch.target.id, switch.schema)
+                    }
+                }
+                PendingConnectionSwitch.ClearDefaultLocation -> {
+                    pendingConnectionSwitch = null
+                    viewModel.settings.clearDefaultLocation {
+                        viewModel.query.clear()
+                        viewModel.dismissRecipeApplyNotice()
+                        appState.clearDefaultConnection()
+                    }
+                }
+            }
+        },
+        onCancel = {
+            val wasSettingsSwitch =
+                pendingConnectionSwitch is PendingConnectionSwitch.ChangeDefaultLocation ||
+                    pendingConnectionSwitch is PendingConnectionSwitch.ClearDefaultLocation
+            pendingConnectionSwitch = null
+            if (wasSettingsSwitch) {
+                defaultLocationCancelSignal += 1
+            }
+        },
     )
 
     Row(modifier = modifier.fillMaxSize()) {
@@ -163,6 +218,8 @@ internal fun AppShellContent(
                         onOpenSavedQuery = { savedQuery ->
                             restoreQuery(savedQuery.connectionId, savedQuery.spec)
                         },
+                        queryRestoreError = queryRestoreError,
+                        onDismissQueryRestoreError = viewModel::dismissQueryRestoreError,
                     )
                 AppRoute.Connections ->
                     ConnectionsScreen(
@@ -172,14 +229,9 @@ internal fun AppShellContent(
                         activeConnectionId = activeConnectionId,
                         defaultConnectionId = settings.defaultConnectionId,
                         onSelectConnection = { target -> selectConnection(target) },
-                        onDeleted = { id ->
-                            appState.clearActiveConnectionIf(id)
-                            viewModel.settings.clearDefaultIfConnection(id)
-                        },
+                        onDeleted = { id -> handleConnectionDeleted(appState, viewModel, id) },
                         onConnectionChanged = { id ->
-                            appState.clearActiveConnectionIf(id)
-                            viewModel.schema.invalidateConnection(id)
-                            viewModel.settings.clearSchemaSelectionsForConnection(id)
+                            handleConnectionChanged(appState, viewModel, id)
                         },
                     )
                 AppRoute.Builder ->
@@ -208,11 +260,13 @@ internal fun AppShellContent(
                         onApplyRecipe = { recipe, targetConnection ->
                             val querySpec = recipe.querySpec
                             if (querySpec != null) {
-                                appState.setActiveConnection(
-                                    targetConnection.id,
-                                    resolveQuerySchemaSelection(querySpec),
-                                )
-                                viewModel.runRecipe(targetConnection, recipe)
+                                val resolvedSelection = resolveQuerySchemaSelection(querySpec)
+                                viewModel.runRecipe(targetConnection, recipe) {
+                                    appState.setActiveConnection(
+                                        targetConnection.id,
+                                        resolvedSelection,
+                                    )
+                                }
                             } else {
                                 val sample = viewModel.query.currentSample(targetConnection.id)
                                 if (sample != null) {
@@ -222,6 +276,8 @@ internal fun AppShellContent(
                         },
                         recipeApplyNotice = recipeApplyNotice,
                         onDismissRecipeApplyNotice = viewModel::dismissRecipeApplyNotice,
+                        queryRestoreError = queryRestoreError,
+                        onDismissQueryRestoreError = viewModel::dismissQueryRestoreError,
                     )
                 AppRoute.Sql ->
                     SqlScreen(
@@ -266,6 +322,8 @@ internal fun AppShellContent(
                         viewModel = viewModel,
                         onRerun = { entry -> restoreQuery(entry.connectionId, entry.spec) },
                         onNavigate = appState::navigate,
+                        queryRestoreError = queryRestoreError,
+                        onDismissQueryRestoreError = viewModel::dismissQueryRestoreError,
                     )
             }
         }
@@ -275,6 +333,44 @@ internal fun AppShellContent(
 internal fun shouldShowSettingsPanel(requested: Boolean, initialLoading: Boolean): Boolean =
     requested && !initialLoading
 
+internal fun handleConnectionDeleted(
+    appState: AppState,
+    viewModel: AppViewModel,
+    id: String,
+) {
+    viewModel.cancelPendingQueryRestore()
+    if (appState.clearActiveConnectionIf(id)) {
+        viewModel.query.clear()
+        viewModel.dismissRecipeApplyNotice()
+    }
+    viewModel.schema.invalidateConnection(id)
+    viewModel.settings.clearDefaultIfConnection(id)
+}
+
+internal fun handleConnectionChanged(
+    appState: AppState,
+    viewModel: AppViewModel,
+    id: String,
+) {
+    viewModel.cancelPendingQueryRestore()
+    if (appState.clearActiveConnectionIf(id)) {
+        viewModel.query.clear()
+        viewModel.dismissRecipeApplyNotice()
+    }
+    viewModel.schema.invalidateConnection(id)
+    viewModel.settings.clearSchemaSelectionsForConnection(id)
+}
+
+internal fun shouldConfirmDefaultLocationSwitch(
+    activeConnectionId: String?,
+    activeConnectionOrigin: ActiveConnectionOrigin?,
+    hasDraft: Boolean,
+    targetConnectionId: String?,
+): Boolean =
+    activeConnectionOrigin == ActiveConnectionOrigin.Default &&
+        hasDraft &&
+        activeConnectionId != targetConnectionId
+
 internal data class ConnectionSchemaHandlers(
     val onConnectionSelected: (ConnectionDef) -> Unit,
     val onSchemaSelected: (String) -> Unit,
@@ -282,10 +378,19 @@ internal data class ConnectionSchemaHandlers(
     val onDismissSchemaHistoryError: () -> Unit,
 )
 
-internal data class PendingConnectionSwitch(
-    val target: ConnectionDef,
-    val thenNavigate: AppRoute?,
-)
+internal sealed interface PendingConnectionSwitch {
+    data class SelectConnection(
+        val target: ConnectionDef,
+        val thenNavigate: AppRoute?,
+    ) : PendingConnectionSwitch
+
+    data class ChangeDefaultLocation(
+        val target: ConnectionDef,
+        val schema: String,
+    ) : PendingConnectionSwitch
+
+    data object ClearDefaultLocation : PendingConnectionSwitch
+}
 
 internal fun connectionSchemaHandlers(
     appState: AppState,
@@ -323,13 +428,35 @@ internal fun ConnectionSwitchConfirmDialog(
     onCancel: () -> Unit,
 ) {
     pending?.let { switch ->
+        val (title, message, confirmLabel) =
+            when (switch) {
+                is PendingConnectionSwitch.SelectConnection ->
+                    Triple(
+                        "Switch connection?",
+                        "Switching to ${switch.target.name} clears the current query canvas and results. " +
+                            "Saved queries are not affected.",
+                        "Switch and clear",
+                    )
+                is PendingConnectionSwitch.ChangeDefaultLocation ->
+                    Triple(
+                        "Switch connection?",
+                        "Changing the default query location to ${switch.target.name} (${switch.schema}) " +
+                            "clears the current query canvas and results. Saved queries are not affected.",
+                        "Switch and clear",
+                    )
+                PendingConnectionSwitch.ClearDefaultLocation ->
+                    Triple(
+                        "Clear default connection?",
+                        "Clearing the default query location clears the active connection, current query " +
+                            "canvas, and results. Saved queries are not affected.",
+                        "Clear and continue",
+                    )
+            }
         ConfirmDialog(
             open = true,
-            title = "Switch connection?",
-            message =
-                "Switching to ${switch.target.name} clears the current query canvas and results. " +
-                    "Saved queries are not affected.",
-            confirmLabel = "Switch and clear",
+            title = title,
+            message = message,
+            confirmLabel = confirmLabel,
             onConfirm = { onConfirm(switch) },
             onCancel = onCancel,
         )

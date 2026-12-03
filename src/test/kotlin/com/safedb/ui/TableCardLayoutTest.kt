@@ -1,5 +1,6 @@
 package com.safedb.ui
 
+import androidx.compose.foundation.ScrollState
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.ImageComposeScene
 import androidx.compose.ui.semantics.SemanticsNode
@@ -91,6 +92,48 @@ class TableCardLayoutTest {
                 "long-type column name was only ${occurredAtName.boundsInRoot.width}px at the reveal threshold",
             )
             assertEquals(1, scene.nodesLabeled("customer_id, bigint").size)
+        }
+    }
+
+    @Test
+    fun scrollableTableCardReservesScrollbarClearanceWithoutOverlappingJoinButton() {
+        val viewModel = ordersViewModel()
+        val canvasTable = viewModel.canvasTables.single()
+        val fieldScrollState = ScrollState(0)
+
+        withComposeScene(
+            width = CANVAS_CARD_WIDTH.toInt() + 24,
+            height = 320,
+            content = {
+                SafeDbTheme(isDark = false) {
+                    TableCard(
+                        canvasTable = canvasTable,
+                        queryViewModel = viewModel,
+                        fieldScrollState = fieldScrollState,
+                        onStartDrag = {},
+                        onDragTable = {},
+                        onStartJoin = {},
+                        onDragJoin = {},
+                        onJoinClick = {},
+                        onJoinTargetClick = { _, _ -> },
+                        onStartResize = {},
+                        onResizeTable = {},
+                        onEndGesture = {},
+                    )
+                }
+            },
+        ) { scene ->
+            assertTrue(fieldScrollState.maxValue > 0, "expected scrollable column list")
+            val joinButton = scene.requireContaining("Join from customer_id")
+            assertTrue(
+                joinButton.boundsInRoot.right <= CANVAS_CARD_WIDTH - 12f + 0.5f,
+                "join button ${joinButton.boundsInRoot} overlapped scrollbar track at width $CANVAS_CARD_WIDTH",
+            )
+            val name = scene.requireVisualByTag("column-name-customer_id")
+            assertTrue(
+                name.boundsInRoot.width >= MIN_READABLE_NAME_WIDTH,
+                "column name was only ${name.boundsInRoot.width}px with scrollbar clearance",
+            )
         }
     }
 }

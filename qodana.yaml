@@ -18,6 +18,10 @@ exclude:
   - name: CanUnescapeDollarLiteral
     paths:
       - build.gradle.kts
+  # Qodana 2026.3.1 false positive on immutable val remember/rememberUpdatedState holders
+  - name: VariableInitializerIsRedundant
+    paths:
+      - src/main/kotlin/com/safedb/ui/Canvas.kt
   - name: All
     paths:
       - build

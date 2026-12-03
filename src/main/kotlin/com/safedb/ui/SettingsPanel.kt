@@ -111,38 +111,14 @@ private fun Modifier.clearFocusOnPress(onPress: State<() -> Unit>): Modifier =
 
 @Composable
 private fun QueryTimeoutSection(
-    seconds: Int,
-    onCommitSeconds: (Int) -> Unit,
-    onRangeErrorVisible: (Boolean) -> Unit,
+    timeoutDraft: String,
+    timeoutError: String?,
+    onTimeoutDraftChange: (String) -> Unit,
+    onTimeoutFocusChange: (Boolean) -> Unit,
+    onCommitTimeoutDraft: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    var timeoutDraft by remember { mutableStateOf(seconds.toString()) }
-    var timeoutFocused by remember { mutableStateOf(false) }
-    var timeoutError by remember { mutableStateOf<String?>(null) }
     val focusManager = LocalFocusManager.current
-
-    fun setTimeoutError(message: String?) {
-        timeoutError = message
-        onRangeErrorVisible(message != null)
-    }
-
-    LaunchedEffect(seconds) {
-        // Skip the reset while focused so an invalid draft survives an external seconds change.
-        if (!timeoutFocused) {
-            timeoutDraft = seconds.toString()
-            setTimeoutError(null)
-        }
-    }
-
-    fun commitTimeoutDraft() {
-        val parsed = parseQueryTimeoutSeconds(timeoutDraft)
-        if (parsed == null) {
-            setTimeoutError(QUERY_TIMEOUT_RANGE_ERROR)
-            return
-        }
-        setTimeoutError(null)
-        onCommitSeconds(parsed)
-    }
 
     Column(modifier = modifier) {
         Text("Query timeout", style = MaterialTheme.typography.titleSmall)
@@ -154,10 +130,7 @@ private fun QueryTimeoutSection(
         )
         OutlinedTextField(
             value = timeoutDraft,
-            onValueChange = {
-                timeoutDraft = it
-                setTimeoutError(null)
-            },
+            onValueChange = onTimeoutDraftChange,
             modifier =
                 Modifier.width(120.dp)
                     .testTag(QUERY_TIMEOUT_SECONDS_TAG)
@@ -169,15 +142,10 @@ private fun QueryTimeoutSection(
                         if (event.key != Key.Enter && event.key != Key.NumPadEnter) {
                             return@onPreviewKeyEvent false
                         }
-                        commitTimeoutDraft()
+                        onCommitTimeoutDraft()
                         true
                     }
-                    .onFocusChanged { state ->
-                        if (timeoutFocused && !state.isFocused) {
-                            commitTimeoutDraft()
-                        }
-                        timeoutFocused = state.isFocused
-                    },
+                    .onFocusChanged { state -> onTimeoutFocusChange(state.isFocused) },
             singleLine = true,
             textStyle = MaterialTheme.typography.bodyMedium,
             label = { Text("Seconds", style = MaterialTheme.typography.labelMedium) },
@@ -190,15 +158,14 @@ private fun QueryTimeoutSection(
             keyboardActions =
                 KeyboardActions(
                     onDone = {
-                        commitTimeoutDraft()
+                        onCommitTimeoutDraft()
                         focusManager.clearFocus(force = true)
                     },
                 ),
         )
-        val errorMessage = timeoutError
-        if (errorMessage != null) {
+        if (timeoutError != null) {
             Text(
-                errorMessage,
+                timeoutError,
                 color = MaterialTheme.colorScheme.error,
                 style = MaterialTheme.typography.labelSmall,
                 modifier =
@@ -216,6 +183,10 @@ fun SettingsPanel(
     onDefaultLocationChanged: (String, String) -> Unit,
     onDefaultLocationCleared: () -> Unit,
     onClose: () -> Unit,
+    confirmDefaultLocationSwitch: (String?) -> Boolean = { false },
+    onRequestDefaultLocationChange: (String, String) -> Unit = { _, _ -> },
+    onRequestDefaultLocationClear: () -> Unit = {},
+    defaultLocationCancelSignal: Int = 0,
 ) {
     if (!open) return
 
@@ -226,18 +197,20 @@ fun SettingsPanel(
     val schemaLoading by viewModel.defaultSchemaLoading.collectAsState()
     val schemaError by viewModel.defaultSchemaError.collectAsState()
     val settingsScrollState = rememberScrollState()
-    var rangeErrorVisible by remember { mutableStateOf(false) }
+    var timeoutDraft by remember { mutableStateOf(settings.queryTimeoutSeconds.toString()) }
+    var timeoutFocused by remember { mutableStateOf(false) }
+    var timeoutError by remember { mutableStateOf<String?>(null) }
+    var rangeErrorScrollTrigger by remember { mutableStateOf(0) }
     val appVersion = remember { loadAppVersion() }
     var candidateConnectionId by remember { mutableStateOf<String?>(null) }
     var databaseMenuOpen by remember { mutableStateOf(false) }
     var schemaMenuOpen by remember { mutableStateOf(false) }
     val focusManager = LocalFocusManager.current
 
-    LaunchedEffect(Unit) {
-        viewModel.clearSaveError()
-        candidateConnectionId = settings.defaultConnectionId
-        val candidateExists = connections.any { it.id == settings.defaultConnectionId }
+    fun syncCandidateToSavedDefault() {
         val defaultConnectionId = settings.defaultConnectionId
+        candidateConnectionId = defaultConnectionId
+        val candidateExists = connections.any { it.id == defaultConnectionId }
         if (candidateExists && defaultConnectionId != null) {
             viewModel.loadDefaultSchemaOptions(defaultConnectionId)
         } else {
@@ -245,13 +218,60 @@ fun SettingsPanel(
         }
     }
 
-    LaunchedEffect(rangeErrorVisible) {
-        if (!rangeErrorVisible) return@LaunchedEffect
+    LaunchedEffect(Unit) {
+        viewModel.clearSaveError()
+        syncCandidateToSavedDefault()
+    }
+
+    LaunchedEffect(settings.defaultConnectionId) {
+        if (settings.defaultConnectionId == null) {
+            candidateConnectionId = null
+            viewModel.clearDefaultSchemaOptions()
+        } else if (candidateConnectionId != settings.defaultConnectionId) {
+            syncCandidateToSavedDefault()
+        }
+    }
+
+    LaunchedEffect(defaultLocationCancelSignal) {
+        if (
+            defaultLocationCancelSignal > 0 && candidateConnectionId != settings.defaultConnectionId
+        ) {
+            syncCandidateToSavedDefault()
+        }
+    }
+
+    LaunchedEffect(settings.queryTimeoutSeconds) {
+        // Skip the reset while focused so an invalid draft survives an external seconds change.
+        if (!timeoutFocused) {
+            timeoutDraft = settings.queryTimeoutSeconds.toString()
+            timeoutError = null
+        }
+    }
+
+    LaunchedEffect(rangeErrorScrollTrigger) {
+        if (rangeErrorScrollTrigger == 0 || timeoutError == null) return@LaunchedEffect
         // Wait one frame so the helper line is in the layout before scrolling it into view.
         withFrameNanos {}
         if (settingsScrollState.maxValue > 0) {
             settingsScrollState.scrollTo(settingsScrollState.maxValue)
         }
+    }
+
+    fun commitTimeoutDraft(): Boolean {
+        val parsed = parseQueryTimeoutSeconds(timeoutDraft)
+        if (parsed == null) {
+            timeoutError = QUERY_TIMEOUT_RANGE_ERROR
+            rangeErrorScrollTrigger += 1
+            return false
+        }
+        timeoutError = null
+        viewModel.setQueryTimeoutSeconds(parsed)
+        return true
+    }
+
+    fun attemptClose() {
+        if (!commitTimeoutDraft()) return
+        onClose()
     }
 
     val dismissFocusRequester = remember { FocusRequester() }
@@ -278,7 +298,7 @@ fun SettingsPanel(
         }
 
     AlertDialog(
-        onDismissRequest = onClose,
+        onDismissRequest = ::attemptClose,
         modifier = Modifier.widthIn(min = 520.dp, max = 660.dp),
         shape = DialogShape,
         containerColor = MaterialTheme.colorScheme.surface,
@@ -382,11 +402,15 @@ fun SettingsPanel(
                                                     selected = candidateConnectionId == null,
                                                     onClick = {
                                                         databaseMenuOpen = false
-                                                        candidateConnectionId = null
-                                                        viewModel.clearDefaultSchemaOptions()
-                                                        viewModel.clearDefaultLocation(
-                                                            onDefaultLocationCleared,
-                                                        )
+                                                        if (confirmDefaultLocationSwitch(null)) {
+                                                            onRequestDefaultLocationClear()
+                                                        } else {
+                                                            candidateConnectionId = null
+                                                            viewModel.clearDefaultSchemaOptions()
+                                                            viewModel.clearDefaultLocation(
+                                                                onDefaultLocationCleared,
+                                                            )
+                                                        }
                                                     },
                                                 )
                                                 connections.forEach { connection ->
@@ -464,14 +488,25 @@ fun SettingsPanel(
                                                             val connectionId =
                                                                 candidateConnectionId
                                                                     ?: return@MenuActionRow
-                                                            viewModel.saveDefaultLocation(
-                                                                connectionId,
-                                                                schema,
+                                                            if (
+                                                                confirmDefaultLocationSwitch(
+                                                                    connectionId,
+                                                                )
                                                             ) {
-                                                                onDefaultLocationChanged(
+                                                                onRequestDefaultLocationChange(
                                                                     connectionId,
                                                                     schema,
                                                                 )
+                                                            } else {
+                                                                viewModel.saveDefaultLocation(
+                                                                    connectionId,
+                                                                    schema,
+                                                                ) {
+                                                                    onDefaultLocationChanged(
+                                                                        connectionId,
+                                                                        schema,
+                                                                    )
+                                                                }
                                                             }
                                                         },
                                                     )
@@ -556,9 +591,19 @@ fun SettingsPanel(
                         }
 
                         QueryTimeoutSection(
-                            seconds = settings.queryTimeoutSeconds,
-                            onCommitSeconds = viewModel::setQueryTimeoutSeconds,
-                            onRangeErrorVisible = { rangeErrorVisible = it },
+                            timeoutDraft = timeoutDraft,
+                            timeoutError = timeoutError,
+                            onTimeoutDraftChange = {
+                                timeoutDraft = it
+                                timeoutError = null
+                            },
+                            onTimeoutFocusChange = { focused ->
+                                if (timeoutFocused && !focused) {
+                                    commitTimeoutDraft()
+                                }
+                                timeoutFocused = focused
+                            },
+                            onCommitTimeoutDraft = { commitTimeoutDraft() },
                         )
                     }
                     if (settingsScrollState.maxValue > 0) {
@@ -573,6 +618,6 @@ fun SettingsPanel(
                 }
             }
         },
-        confirmButton = { SecondaryButton(onClick = onClose) { Text("Close") } },
+        confirmButton = { SecondaryButton(onClick = ::attemptClose) { Text("Close") } },
     )
 }

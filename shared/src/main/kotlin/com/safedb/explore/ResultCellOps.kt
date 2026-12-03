@@ -37,6 +37,8 @@ sealed class ResultNumber(private val order: Int) : Comparable<ResultNumber> {
         else order.compareTo(other.order)
 
     companion object {
+        internal fun finite(value: BigDecimal): ResultNumber = Finite(value)
+
         fun fromCell(cell: ResultCell?, numericText: Boolean): ResultNumber? =
             when (cell) {
                 is ResultCell.TextCell -> if (numericText) parse(cell.value.text) else null

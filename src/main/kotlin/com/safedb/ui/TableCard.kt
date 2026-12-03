@@ -50,6 +50,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
@@ -210,7 +211,12 @@ fun TableCard(
                 Column(
                     modifier =
                         Modifier.fillMaxWidth()
-                            .padding(horizontal = 4.dp, vertical = 3.dp)
+                            .padding(
+                                start = 4.dp,
+                                top = 3.dp,
+                                end = if (fieldScrollState.maxValue > 0) 12.dp else 4.dp,
+                                bottom = 3.dp,
+                            )
                             .verticalScroll(fieldScrollState),
                 ) {
                     val showColumnType = tableCardShowsColumnType(canvasTable.width)
@@ -626,6 +632,10 @@ private fun JoinActionButton(
     onEndGesture: () -> Unit,
 ) {
     val description = joinActionDescription(column, selectingTarget)
+    val currentOnClick by rememberUpdatedState(onClick)
+    val currentOnStartDrag by rememberUpdatedState(onStartDrag)
+    val currentOnDrag by rememberUpdatedState(onDrag)
+    val currentOnEndGesture by rememberUpdatedState(onEndGesture)
     TooltipBox(
         positionProvider =
             TooltipDefaults.rememberTooltipPositionProvider(TooltipAnchorPosition.Above),
@@ -637,15 +647,15 @@ private fun JoinActionButton(
                 Modifier.size(TABLE_CARD_COLUMN_ACTION_SLOT_DP.dp)
                     .pointerHoverIcon(PointerIcon.Hand)
                     .semantics { contentDescription = description }
-                    .clickable(role = Role.Button, onClick = onClick)
+                    .clickable(role = Role.Button, onClick = { currentOnClick() })
                     .pointerInput(column) {
                         detectDragGestures(
-                            onDragStart = { onStartDrag() },
-                            onDragEnd = { onEndGesture() },
-                            onDragCancel = { onEndGesture() },
+                            onDragStart = { currentOnStartDrag() },
+                            onDragEnd = { currentOnEndGesture() },
+                            onDragCancel = { currentOnEndGesture() },
                             onDrag = { change, dragAmount ->
                                 change.consume()
-                                onDrag(dragAmount)
+                                currentOnDrag(dragAmount)
                             },
                         )
                     },

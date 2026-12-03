@@ -1043,6 +1043,106 @@ class ExploreViewModelTest {
         assertTrue(!viewModel.exportError.isNullOrBlank())
     }
 
+    @Test
+    fun saveWorksheetCsvUsesConfiguredCalculationNumberFormatAndPreservesErrorsAndNulls() {
+        val previousLocale = java.util.Locale.getDefault()
+        java.util.Locale.setDefault(java.util.Locale.US)
+        try {
+            val sample =
+                QueryResult(
+                    columns =
+                        listOf(
+                            ResultColumn("t0__amount", "decimal"),
+                            ResultColumn("t0__ratio", "double precision"),
+                        ),
+                    rows =
+                        listOf(
+                            listOf(ResultCell.integer(1000), ResultCell.float(Double.NaN)),
+                            listOf(ResultCell.Null, ResultCell.float(2.5)),
+                        ),
+                    rowCount = 2,
+                    truncated = false,
+                    warnings = emptyList(),
+                )
+            val viewModel =
+                ExploreViewModel(createExploreSession(connection(), sampleSpec(), sample))
+            viewModel.selectMode(ExploreMode.Worksheet)
+            viewModel.updateWorksheet {
+                it.copy(
+                    calculations =
+                        listOf(
+                            WorksheetCalculation.RowFormula(
+                                id = "usd_double",
+                                label = "USD Double",
+                                formula = "[t0__amount] * 2",
+                                numberFormat =
+                                    PivotNumberFormat(
+                                        kind = NumberFormatKind.Currency,
+                                        decimals = 2,
+                                        thousandsSeparator = true,
+                                        currencyCode = "USD",
+                                    ),
+                            ),
+                            WorksheetCalculation.RowFormula(
+                                id = "broken",
+                                label = "Broken",
+                                formula = "[t0__amount] / 0",
+                            ),
+                        ),
+                )
+            }
+            val path = createTempFile(suffix = ".csv")
+
+            viewModel.saveWorksheetCsv(path)
+
+            val lines = path.readText().trimEnd('\r', '\n').split("\r\n")
+            assertEquals("amount,ratio,USD Double,Broken", lines[0])
+            assertEquals("1000,NaN,\"$2,000.00\",Error: Division by zero", lines[1])
+            assertEquals(",2.5,,Error: Division by zero", lines[2])
+        } finally {
+            java.util.Locale.setDefault(previousLocale)
+        }
+    }
+
+    @Test
+    fun applyRecipeCancelsInFlightPreviewTaskSoStaleComputationDoesNotOverwriteRecipePreview() =
+        runTest {
+            val dispatcher = StandardTestDispatcher(testScheduler)
+            val rows = FailingRows(sampleResult().rows)
+            val sample = sampleResult().copy(rows = rows)
+            val viewModel =
+                ExploreViewModel(
+                    createExploreSession(connection(), sampleSpec(), sample),
+                    computationScope = this,
+                    computeDispatcher = dispatcher,
+                )
+
+            // Initial Pivot preview is loading asynchronously; applyRecipe must cancel it so
+            // it never runs or overwrites preview state after switching to Worksheet.
+            assertTrue(viewModel.isLoading(ExploreMode.Pivot))
+
+            val recipe =
+                ExploreRecipe(
+                    id = "r-ws",
+                    name = "Worksheet recipe",
+                    createdAt = "1",
+                    updatedAt = "1",
+                    defaultMode = ExploreMode.Worksheet,
+                    worksheet = WorksheetConfig(groups = listOf(WorksheetGroup("g", "t0__status"))),
+                )
+            viewModel.applyRecipe(recipe)
+            assertFalse(viewModel.isLoading(ExploreMode.Pivot))
+            assertTrue(viewModel.isLoading(ExploreMode.Worksheet))
+
+            advanceUntilIdle()
+
+            assertNull(viewModel.previewError(ExploreMode.Pivot))
+            assertTrue(viewModel.preview.result.columns.isEmpty())
+            assertEquals("r-ws", viewModel.appliedRecipeId)
+            assertFalse(viewModel.isLoading(ExploreMode.Worksheet))
+            assertTrue(viewModel.worksheetPreview.rows.isNotEmpty())
+        }
+
     private fun ExploreViewModel.reconfigure(mode: ExploreMode) {
         when (mode) {
             ExploreMode.Pivot -> updateConfig { it.copy(nullBucketLabel = "(none)") }

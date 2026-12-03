@@ -11,6 +11,7 @@ import com.safedb.explore.VisualizationTableColumnKind
 import com.safedb.explore.WorksheetRowKind
 import com.safedb.explore.WorksheetTableProjection
 import com.safedb.explore.displayColumnLabels
+import com.safedb.explore.formatWorksheetCellNumber
 import com.safedb.explore.pivotCellLineageKey
 import com.safedb.explore.visualizationTableColumns
 import com.safedb.model.QueryResult
@@ -240,37 +241,86 @@ internal fun buildPivotReport(session: ExploreSession, preview: ExplorePreviewRe
                 )
             }
         }
-    val rows =
-        result.rows.mapIndexed { rowIndex, cells ->
-            val entry = layout.rowEntries[rowIndex]
-            val formatted = layout.formattedRows[rowIndex]
-            val dataCells =
-                (offset until cells.size).map { column ->
-                    val leaf = layout.columnLeaves.getOrNull((column - offset) / measures.size)
-                    val measure = measures.getOrNull((column - offset) % measures.size)
-                    // Group rows carry no values, mirroring the in-app drillable rule.
-                    val drill =
-                        if (entry.kind != PivotRowKind.Group && leaf != null && measure != null) {
-                            layout.cellLineage[
-                                    pivotCellLineageKey(entry.pathKey, leaf.pathKey, measure.alias)]
-                                ?.takeIf { it.isNotEmpty() }
-                        } else {
-                            null
-                        }
-                    HtmlCell(
-                        t =
-                            if (cells[column] is ResultCell.Null) ""
-                            else formatted.getOrElse(column) { "" },
-                        d = drill,
-                    )
+    val subtotalPathKeys =
+        layout.rowEntries
+            .asSequence()
+            .filter { it.kind == PivotRowKind.Subtotal && it.hasChildren && it.expanded }
+            .map { it.pathKey }
+            .toHashSet()
+    val openAncestorKeys = mutableListOf<String>()
+    val rows = mutableListOf<HtmlPivotRow>()
+    result.rows.forEachIndexed { rowIndex, cells ->
+        val entry = layout.rowEntries[rowIndex]
+        val formatted = layout.formattedRows[rowIndex]
+        val dataCells =
+            (offset until cells.size).map { column ->
+                val leaf = layout.columnLeaves.getOrNull((column - offset) / measures.size)
+                val measure = measures.getOrNull((column - offset) % measures.size)
+                // Group rows carry no values, mirroring the in-app drillable rule.
+                val drill =
+                    if (entry.kind != PivotRowKind.Group && leaf != null && measure != null) {
+                        layout.cellLineage[
+                                pivotCellLineageKey(entry.pathKey, leaf.pathKey, measure.alias)]
+                            ?.takeIf { it.isNotEmpty() }
+                    } else {
+                        null
+                    }
+                HtmlCell(
+                    t =
+                        if (cells[column] is ResultCell.Null) ""
+                        else formatted.getOrElse(column) { "" },
+                    d = drill,
+                )
+            }
+        if (entry.kind == PivotRowKind.GrandTotal) {
+            openAncestorKeys.clear()
+            rows +=
+                HtmlPivotRow(
+                    label = if (hasRowLabels) entry.label else null,
+                    depth = entry.depth,
+                    kind = entry.kind.name.lowercase(),
+                    cells = dataCells,
+                )
+            return@forEachIndexed
+        }
+        val pathSegments = entry.pathKey.split('/')
+        val commonPrefix =
+            (0 until minOf(openAncestorKeys.size, entry.depth)).firstOrNull { d ->
+                openAncestorKeys[d] != pathSegments.getOrElse(d) { "" }
+            } ?: minOf(openAncestorKeys.size, entry.depth)
+        while (openAncestorKeys.size > commonPrefix) {
+            openAncestorKeys.removeAt(openAncestorKeys.lastIndex)
+        }
+        if (offset >= 2) {
+            for (d in commonPrefix until entry.depth) {
+                val ancestorPathKey = pathSegments.take(d + 1).joinToString("/")
+                if (ancestorPathKey !in subtotalPathKeys) {
+                    rows +=
+                        HtmlPivotRow(
+                            label = if (hasRowLabels) formatted.getOrElse(d) { "" } else null,
+                            depth = d,
+                            kind = "group",
+                            cells = List(dataCells.size) { HtmlCell("") },
+                        )
                 }
+                openAncestorKeys += pathSegments.getOrElse(d) { "" }
+            }
+        }
+        rows +=
             HtmlPivotRow(
                 label = if (hasRowLabels) entry.label else null,
                 depth = entry.depth,
                 kind = entry.kind.name.lowercase(),
                 cells = dataCells,
             )
+        if (
+            (entry.kind == PivotRowKind.Group ||
+                (entry.kind == PivotRowKind.Subtotal && entry.hasChildren && entry.expanded)) &&
+                entry.depth < pathSegments.size
+        ) {
+            openAncestorKeys += pathSegments[entry.depth]
         }
+    }
     return HtmlReport(
         // The pivot section renders overflowMessage itself; repeating it in the header
         // warnings would show the same sentence twice.
@@ -296,13 +346,18 @@ internal fun buildWorksheetReport(
         projection.rows.map { row ->
             val cells = buildList {
                 if (projection.hasRowLabels) add(HtmlCell(row.rowLabel.orEmpty()))
-                row.cells.forEach { cell ->
+                row.cells.forEachIndexed { index, cell ->
                     val error = cell.error
                     if (error != null) {
                         add(HtmlCell("Error: $error", err = true))
                     } else {
-                        val (text, numeric) = cellToHtmlDisplay(cell.value)
-                        add(HtmlCell(text, numeric))
+                        val (plainText, numeric) = cellToHtmlDisplay(cell.value)
+                        val formattedText =
+                            formatWorksheetCellNumber(
+                                cell.value,
+                                projection.columns.getOrNull(index)?.numberFormat,
+                            ) ?: plainText
+                        add(HtmlCell(formattedText, numeric))
                     }
                 }
             }

@@ -17,7 +17,7 @@ fun precedingWorksheetCalculations(
     return if (editingIndex >= 0) calculations.take(editingIndex) else calculations
 }
 
-private fun uniqueSampleDisplayLabels(
+internal fun uniqueSampleDisplayLabels(
     sampleColumns: List<ResultColumn>,
     labels: Map<String, String>,
     tables: List<TableRef> = emptyList(),
@@ -384,9 +384,31 @@ private class WorksheetEngine(
             buckets.getOrPut(groupBucket(record.source(group.column), group), ::mutableListOf) +=
                 record
         }
+        val bucketEntries =
+            buckets.entries.map { (bucket, bucketRecords) ->
+                val path =
+                    if (parentPath.isBlank()) escapePath(bucket.key)
+                    else "$parentPath/${escapePath(bucket.key)}"
+                val collapsed = path in config.collapsedGroupPaths
+                val groupValues = inheritedGroups + (group.column to bucket.key)
+                val entry =
+                    MutableWorksheetEntry(
+                            kind = WorksheetRowKind.Group,
+                            depth = depth,
+                            pathKey = path,
+                            label = "${group.label}: ${bucket.label}",
+                            expanded = !collapsed,
+                            records = bucketRecords,
+                            groupColumn = group.column,
+                            groupValues = groupValues,
+                            sampleIndex = sampleIndex,
+                        )
+                        .also(::applyGroupCalculations)
+                bucket to entry
+            }
         val orderedBuckets =
-            buckets.entries.sortedWith(
-                Comparator { (leftKey, leftRecords), (rightKey, rightRecords) ->
+            bucketEntries.sortedWith(
+                Comparator { (leftKey, leftEntry), (rightKey, rightEntry) ->
                     for ((target, dir) in config.sorts) {
                         val compared =
                             when (target) {
@@ -400,20 +422,17 @@ private class WorksheetEngine(
                                         )
                                     } else {
                                         compareCells(
-                                            leftRecords.firstOrNull()?.source(target.column),
-                                            rightRecords.firstOrNull()?.source(target.column),
+                                            leftEntry.records.firstOrNull()?.source(target.column),
+                                            rightEntry.records.firstOrNull()?.source(target.column),
                                             numericText,
                                         )
                                     }
                                 }
                                 is WorksheetValueRef.Calculation ->
                                     compareCells(
-                                        groupCalculationValue(leftRecords, group.column, target.id),
-                                        groupCalculationValue(
-                                            rightRecords,
-                                            group.column,
-                                            target.id,
-                                        ),
+                                        leftEntry.calculations[target.id]?.value ?: ResultCell.Null,
+                                        rightEntry.calculations[target.id]?.value
+                                            ?: ResultCell.Null,
                                     )
                             }
                         if (compared != 0)
@@ -422,48 +441,12 @@ private class WorksheetEngine(
                     0
                 },
             )
-        orderedBuckets.forEach { (bucket, bucketRecords) ->
-            val path =
-                if (parentPath.isBlank()) escapePath(bucket.key)
-                else "$parentPath/${escapePath(bucket.key)}"
-            val collapsed = path in config.collapsedGroupPaths
-            val groupValues = inheritedGroups + (group.column to bucket.key)
-            out +=
-                MutableWorksheetEntry(
-                        kind = WorksheetRowKind.Group,
-                        depth = depth,
-                        pathKey = path,
-                        label = "${group.label}: ${bucket.label}",
-                        expanded = !collapsed,
-                        records = bucketRecords,
-                        groupColumn = group.column,
-                        groupValues = groupValues,
-                        sampleIndex = sampleIndex,
-                    )
-                    .also(::applyGroupCalculations)
-            if (!collapsed) appendGroups(out, bucketRecords, depth + 1, path, groupValues)
+        orderedBuckets.forEach { (_, entry) ->
+            out += entry
+            if (entry.expanded) {
+                appendGroups(out, entry.records, depth + 1, entry.pathKey, entry.groupValues)
+            }
         }
-    }
-
-    private fun groupCalculationValue(
-        records: List<WorksheetRecord>,
-        groupColumn: String,
-        calculationId: String,
-    ): ResultCell {
-        val entry =
-            MutableWorksheetEntry(
-                kind = WorksheetRowKind.Group,
-                depth = 0,
-                pathKey = "",
-                label = "",
-                expanded = true,
-                records = records,
-                groupColumn = groupColumn,
-                groupValues = emptyMap(),
-                sampleIndex = sampleIndex,
-            )
-        applyGroupCalculations(entry)
-        return entry.calculations[calculationId]?.value ?: ResultCell.Null
     }
 
     private fun detailEntry(record: WorksheetRecord, groupValues: Map<String, String>, depth: Int) =
@@ -579,7 +562,35 @@ private class WorksheetEngine(
     }
 
     private fun applyWindowCalculations(entries: List<MutableWorksheetEntry>) {
-        config.calculations.filterIsInstance<WorksheetCalculation.Window>().forEach { calculation ->
+        val windows = config.calculations.filterIsInstance<WorksheetCalculation.Window>()
+        val windowById = windows.associateBy { it.id }
+        val ordered = mutableListOf<WorksheetCalculation.Window>()
+        val visiting = mutableSetOf<String>()
+        val visited = mutableSetOf<String>()
+        val cyclic = mutableSetOf<String>()
+
+        fun visit(calculation: WorksheetCalculation.Window): Boolean {
+            if (calculation.id in cyclic || calculation.id in visiting) {
+                cyclic += calculation.id
+                return true
+            }
+            if (!visited.add(calculation.id)) return false
+            visiting += calculation.id
+            val dependencyId = (calculation.source as? WorksheetValueRef.Calculation)?.id
+            val dependency = dependencyId?.let(windowById::get)
+            val inCycle = dependency != null && visit(dependency)
+            visiting -= calculation.id
+            if (inCycle) {
+                cyclic += calculation.id
+                return true
+            }
+            ordered += calculation
+            return false
+        }
+
+        windows.forEach(::visit)
+
+        ordered.forEach { calculation ->
             if (calculation.fn in ORDERED_WINDOWS && config.sorts.isEmpty()) {
                 warnings += "${calculation.label} needs a worksheet sort"
                 return@forEach
@@ -594,7 +605,17 @@ private class WorksheetEngine(
                 }
             }
             eligible
-                .groupBy { entry -> calculation.restartColumns.map(entry::partitionValue) }
+                .groupBy { entry ->
+                    val restart = calculation.restartColumns.map(entry::partitionValue)
+                    if (
+                        calculation.grain == WorksheetGrain.GroupRows &&
+                            calculation.groupColumn == null
+                    ) {
+                        restart + entry.groupColumn.orEmpty()
+                    } else {
+                        restart
+                    }
+                }
                 .values
                 .forEach { partition -> applyWindowPartition(partition, calculation) }
         }

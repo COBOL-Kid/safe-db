@@ -176,6 +176,12 @@ class McpCliSettingsTest {
                 arrayOf("settings", "default-connection", "c1", "--default-schema=reporting"),
             ),
         )
+        assertEquals(
+            McpCommand.SettingsDefaultConnection("c1", "-reporting"),
+            parseMcpArgs(
+                arrayOf("settings", "default-connection", "c1", "--default-schema", "-reporting"),
+            ),
+        )
 
         val service = RecordingSafeDbService()
         service.connections += sampleMcpConnection()
@@ -346,6 +352,21 @@ class McpCliSettingsTest {
                 arrayOf("settings", "default-connection", "c1", "--unknown", "value"),
                 arrayOf("settings", "default-connection", "c1", "--default-schema"),
                 arrayOf("settings", "default-connection", "c1", "--default-schema="),
+                arrayOf("settings", "default-connection", "c1", "--default-schema", ""),
+                arrayOf(
+                    "settings",
+                    "default-connection",
+                    "c1",
+                    "--default-schema",
+                    "--default-schema",
+                ),
+                arrayOf(
+                    "settings",
+                    "default-connection",
+                    "c1",
+                    "--default-schema",
+                    "--default-schema=reporting",
+                ),
                 arrayOf("settings", "clear-default-connection", "extra"),
                 arrayOf("settings", "block-schema"),
                 arrayOf("settings", "block-schema", "--flag"),

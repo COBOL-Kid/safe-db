@@ -1187,6 +1187,260 @@ class ApplyWorksheetTest {
         )
     }
 
+    @Test
+    fun groupedSortByCalculationDoesNotInflateCalculationErrorCount() {
+        val sampleWithZero =
+            QueryResult(
+                columns =
+                    listOf(
+                        ResultColumn("region", "varchar"),
+                        ResultColumn("amount", "decimal"),
+                        ResultColumn("denom", "decimal"),
+                    ),
+                rows =
+                    listOf(
+                        listOf(
+                            ResultCell.text("East"),
+                            ResultCell.FloatCell(10.0),
+                            ResultCell.FloatCell(0.0),
+                        ),
+                        listOf(
+                            ResultCell.text("West"),
+                            ResultCell.FloatCell(20.0),
+                            ResultCell.FloatCell(0.0),
+                        ),
+                        listOf(
+                            ResultCell.text("North"),
+                            ResultCell.FloatCell(30.0),
+                            ResultCell.FloatCell(2.0),
+                        ),
+                        listOf(
+                            ResultCell.text("South"),
+                            ResultCell.FloatCell(40.0),
+                            ResultCell.FloatCell(4.0),
+                        ),
+                    ),
+                rowCount = 4,
+                truncated = false,
+                warnings = emptyList(),
+            )
+        val preview =
+            applyWorksheet(
+                sampleWithZero,
+                WorksheetConfig(
+                    groups = listOf(WorksheetGroup("g", "region")),
+                    sorts =
+                        listOf(WorksheetSort(WorksheetValueRef.Calculation("ratio"), SortDir.Desc)),
+                    calculations =
+                        listOf(
+                            WorksheetCalculation.Aggregate(
+                                "sum_amt",
+                                "Sum Amt",
+                                WorksheetAggregateFn.Sum,
+                                "amount",
+                                "region",
+                            ),
+                            WorksheetCalculation.Aggregate(
+                                "sum_den",
+                                "Sum Den",
+                                WorksheetAggregateFn.Sum,
+                                "denom",
+                                "region",
+                            ),
+                            WorksheetCalculation.GroupFormula(
+                                "ratio",
+                                "Ratio",
+                                "[sum_amt] / [sum_den]",
+                                "region",
+                            ),
+                        ),
+                ),
+            )
+
+        // Exactly 2 failing groups (East and West); GrandTotal is skipped because groupColumn ==
+        // "region"
+        // wait: GrandTotal runs GroupFormula unconditionally when entry.kind == GrandTotal, and
+        // sum_den=6 != 0,
+        // so only East and West fail -> exact count is 2 (not inflated by sort comparisons).
+        assertEquals(2, preview.calculationErrorCount)
+
+        // Verify valid calculation sort order (North=15.0, South=10.0, then nulls).
+        val orderedGroupLabels =
+            preview.rows.filter { it.kind == WorksheetRowKind.Group }.map { it.label }
+        assertEquals(
+            listOf("region: North", "region: South"),
+            orderedGroupLabels.take(2),
+        )
+    }
+
+    @Test
+    fun windowForwardReferencesComputeInTopologicalOrderWhileCyclesStayNullWithWarning() {
+        val forwardRefPreview =
+            applyWorksheet(
+                sample(),
+                WorksheetConfig(
+                    sorts = listOf(WorksheetSort(WorksheetValueRef.Column("day"))),
+                    calculations =
+                        listOf(
+                            WorksheetCalculation.Window(
+                                id = "w1",
+                                label = "W1 Diff",
+                                fn = WorksheetWindowFn.DifferenceFromPrevious,
+                                source = WorksheetValueRef.Calculation("w2"),
+                            ),
+                            WorksheetCalculation.Window(
+                                id = "w2",
+                                label = "W2 Running",
+                                fn = WorksheetWindowFn.RunningTotal,
+                                source = WorksheetValueRef.Column("amount"),
+                            ),
+                        ),
+                ),
+            )
+        assertTrue(forwardRefPreview.warnings.isEmpty())
+        val w1Idx = forwardRefPreview.columns.indexOfFirst { it.calculationId == "w1" }
+        val w2Idx = forwardRefPreview.columns.indexOfFirst { it.calculationId == "w2" }
+        // Sorted by day: 2026-01-01 (Acme=10), 2026-01-01 (Cyan=20), 2026-01-02 (Bravo=20)
+        // w2 = [10, 30, 50]; w1 = [Null, 20, 20]
+        assertEquals(
+            listOf(10.0, 30.0, 50.0),
+            forwardRefPreview.rows.map { (it.cells[w2Idx].value as ResultCell.FloatCell).value },
+        )
+        assertTrue(forwardRefPreview.rows[0].cells[w1Idx].value is ResultCell.Null)
+        assertEquals(
+            20.0,
+            (forwardRefPreview.rows[1].cells[w1Idx].value as ResultCell.FloatCell).value,
+        )
+        assertEquals(
+            20.0,
+            (forwardRefPreview.rows[2].cells[w1Idx].value as ResultCell.FloatCell).value,
+        )
+
+        // Cyclic window calculations warn and stay Null while non-cyclic window still computes.
+        val cyclicPreview =
+            applyWorksheet(
+                sample(),
+                WorksheetConfig(
+                    sorts = listOf(WorksheetSort(WorksheetValueRef.Column("day"))),
+                    calculations =
+                        listOf(
+                            WorksheetCalculation.Window(
+                                id = "w1",
+                                label = "W1",
+                                fn = WorksheetWindowFn.RunningTotal,
+                                source = WorksheetValueRef.Calculation("w2"),
+                            ),
+                            WorksheetCalculation.Window(
+                                id = "w2",
+                                label = "W2",
+                                fn = WorksheetWindowFn.RunningTotal,
+                                source = WorksheetValueRef.Calculation("w1"),
+                            ),
+                            WorksheetCalculation.Window(
+                                id = "w0",
+                                label = "W0",
+                                fn = WorksheetWindowFn.RunningTotal,
+                                source = WorksheetValueRef.Column("amount"),
+                            ),
+                        ),
+                ),
+            )
+        assertTrue("Calculated columns contain a circular reference" in cyclicPreview.warnings)
+        val cW1 = cyclicPreview.columns.indexOfFirst { it.calculationId == "w1" }
+        val cW2 = cyclicPreview.columns.indexOfFirst { it.calculationId == "w2" }
+        val cW0 = cyclicPreview.columns.indexOfFirst { it.calculationId == "w0" }
+        assertTrue(cyclicPreview.rows.all { it.cells[cW1].value is ResultCell.Null })
+        assertTrue(cyclicPreview.rows.all { it.cells[cW2].value is ResultCell.Null })
+        assertEquals(
+            listOf(10.0, 30.0, 50.0),
+            cyclicPreview.rows.map { (it.cells[cW0].value as ResultCell.FloatCell).value },
+        )
+    }
+
+    @Test
+    fun multiLevelGroupRowsWindowWithNullGroupColumnPartitionsEachDepthSeparately() {
+        val multiLevelBase =
+            WorksheetConfig(
+                groups =
+                    listOf(
+                        WorksheetGroup("g1", "region"),
+                        WorksheetGroup("g2", "day"),
+                    ),
+                sorts = listOf(WorksheetSort(WorksheetValueRef.Column("day"))),
+                calculations =
+                    listOf(
+                        WorksheetCalculation.Aggregate(
+                            id = "sum",
+                            label = "Sum",
+                            fn = WorksheetAggregateFn.Sum,
+                            sourceColumn = "amount",
+                            groupColumn = null,
+                        ),
+                        WorksheetCalculation.Window(
+                            id = "share",
+                            label = "Share",
+                            fn = WorksheetWindowFn.PercentOfTotal,
+                            source = WorksheetValueRef.Calculation("sum"),
+                            grain = WorksheetGrain.GroupRows,
+                            groupColumn = null,
+                            restartColumns = emptyList(),
+                        ),
+                    ),
+            )
+        val preview = applyWorksheet(sample(), multiLevelBase)
+        val shareIdx = preview.columns.indexOfFirst { it.calculationId == "share" }
+        val regionGroups =
+            preview.rows.filter { it.kind == WorksheetRowKind.Group && it.depth == 0 }
+        val dayGroups = preview.rows.filter { it.kind == WorksheetRowKind.Group && it.depth == 1 }
+
+        // sample(): East=30 (day1=10, day2=20), West=20 (day1=20). Total=50.
+        assertEquals(2, regionGroups.size)
+        assertEquals(
+            1.0,
+            regionGroups.sumOf { (it.cells[shareIdx].value as ResultCell.FloatCell).value },
+            0.0001,
+        )
+        assertEquals(3, dayGroups.size)
+        assertEquals(
+            1.0,
+            dayGroups.sumOf { (it.cells[shareIdx].value as ResultCell.FloatCell).value },
+            0.0001,
+        )
+
+        // With restartColumns = ["region"], East's parent group row must not mix into East's day
+        // child groups.
+        val restartedPreview =
+            applyWorksheet(
+                sample(),
+                multiLevelBase.copy(
+                    calculations =
+                        listOf(
+                            multiLevelBase.calculations[0],
+                            (multiLevelBase.calculations[1] as WorksheetCalculation.Window).copy(
+                                restartColumns = listOf("region"),
+                            ),
+                        ),
+                ),
+            )
+        val rShareIdx = restartedPreview.columns.indexOfFirst { it.calculationId == "share" }
+        val eastParent =
+            restartedPreview.rows.single {
+                it.kind == WorksheetRowKind.Group && it.label == "region: East"
+            }
+        val eastDays =
+            restartedPreview.rows.filter {
+                it.kind == WorksheetRowKind.Group &&
+                    it.depth == 1 &&
+                    it.pathKey.startsWith("${eastParent.pathKey}/")
+            }
+        assertEquals(1.0, (eastParent.cells[rShareIdx].value as ResultCell.FloatCell).value, 0.0001)
+        assertEquals(
+            1.0,
+            eastDays.sumOf { (it.cells[rShareIdx].value as ResultCell.FloatCell).value },
+            0.0001,
+        )
+    }
+
     private fun duplicateDisplaySample(): QueryResult =
         QueryResult(
             columns =

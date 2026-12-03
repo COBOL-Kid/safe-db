@@ -4,14 +4,17 @@ import com.safedb.explore.ExploreMode
 import com.safedb.explore.ExploreRecipe
 import com.safedb.explore.RecipeField
 import com.safedb.explore.WorksheetPreview
+import com.safedb.explore.WorksheetTableProjection
 import com.safedb.explore.applyExplore
 import com.safedb.explore.applyWorksheet
+import com.safedb.explore.projectWorksheetTable
 import com.safedb.explore.remapRecipe
 import com.safedb.explore.resolveRecipeFields
 import com.safedb.explore.withTableAwareLabels
 import com.safedb.model.FilterGroup
 import com.safedb.model.QueryResult
 import com.safedb.model.QuerySpec
+import com.safedb.model.ResultCell
 import com.safedb.model.ResultColumn
 import com.safedb.service.SafeDbService
 import io.modelcontextprotocol.kotlin.sdk.server.Server
@@ -212,7 +215,8 @@ private suspend fun handleApplyRecipe(
                         "Recipe '${recipe.id}' has no worksheet configuration",
                     )
             val worksheet = applyWorksheet(entry.result, config, entry.tables)
-            worksheetResultReceipt(resultId, entry, worksheet)
+            val projection = projectWorksheetTable(worksheet, config.columnLayout)
+            worksheetResultReceipt(resultId, entry, worksheet, projection)
         }
     }
 }
@@ -221,13 +225,30 @@ private fun worksheetResultReceipt(
     resultId: String,
     entry: StoredResultEntry,
     worksheet: WorksheetPreview,
+    projection: WorksheetTableProjection,
 ): CallToolResult {
-    val columns = worksheet.columns.map { ResultColumn(it.sourceColumn ?: it.id, it.dataType) }
+    val columns =
+        deduplicateColumns(
+            buildList {
+                if (projection.hasRowLabels) add(ResultColumn("group", "text"))
+                projection.columns.forEach {
+                    add(ResultColumn(it.sourceColumn ?: it.id, it.dataType))
+                }
+            },
+        )
     val converted =
         QueryResult(
             columns = columns,
-            rows = worksheet.rows.map { row -> row.cells.map { it.value } },
-            rowCount = worksheet.rows.size,
+            rows =
+                projection.rows.map { row ->
+                    buildList {
+                        if (projection.hasRowLabels) {
+                            add(row.rowLabel?.let(ResultCell::text) ?: ResultCell.Null)
+                        }
+                        row.cells.forEach { add(it.value) }
+                    }
+                },
+            rowCount = projection.rows.size,
             truncated = false,
             warnings = worksheet.warnings,
         )
@@ -242,16 +263,16 @@ private fun worksheetResultReceipt(
         WorksheetResultReceipt(
             resultId = resultId,
             columns = columns,
-            rowCount = worksheet.rows.size,
+            rowCount = projection.rows.size,
             sampleCapped = entry.result.truncated,
             worksheetTruncated = slice.moreRowsRemain || slice.cellsTruncated,
-            warnings = worksheet.warnings + worksheet.calculationWarnings(),
+            warnings = worksheet.warnings + projection.calculationWarnings(),
             rows = slice.rows,
         )
     return objectToolResult(receipt)
 }
 
-private fun WorksheetPreview.calculationWarnings(): List<String> {
+private fun WorksheetTableProjection.calculationWarnings(): List<String> {
     val counts = linkedMapOf<Pair<Int, String>, Int>()
     var omitted = 0
     rows.forEach { row ->

@@ -145,11 +145,12 @@ class AppState {
         _activeConnectionOrigin.value = null
     }
 
-    fun clearActiveConnectionIf(id: String) {
-        if (_activeConnectionId.value != id) return
+    fun clearActiveConnectionIf(id: String): Boolean {
+        if (_activeConnectionId.value != id) return false
         _activeConnectionId.value = null
         _schemaSelection.value = SchemaSelectionIntent.Unselected
         _activeConnectionOrigin.value = null
+        return true
     }
 
     fun openSettings() {

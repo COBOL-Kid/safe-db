@@ -1,15 +1,22 @@
 package com.safedb.mcp
 
+import com.safedb.adapter.ConnectionFailedException
+import com.safedb.secrets.PasswordNotFoundException
+import com.safedb.service.ConnectionNotFoundException
 import com.safedb.service.SafeDbService
 import io.modelcontextprotocol.kotlin.sdk.server.Server
 import io.modelcontextprotocol.kotlin.sdk.types.GetPromptResult
 import io.modelcontextprotocol.kotlin.sdk.types.McpException
 import io.modelcontextprotocol.kotlin.sdk.types.PromptArgument
 import io.modelcontextprotocol.kotlin.sdk.types.PromptMessage
+import io.modelcontextprotocol.kotlin.sdk.types.RPCError
 import io.modelcontextprotocol.kotlin.sdk.types.ReadResourceResult
 import io.modelcontextprotocol.kotlin.sdk.types.Role
 import io.modelcontextprotocol.kotlin.sdk.types.TextContent
 import io.modelcontextprotocol.kotlin.sdk.types.TextResourceContents
+import kotlinx.coroutines.CancellationException
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 
 internal const val CONNECTIONS_RESOURCE_URI = "safedb://connections"
 
@@ -24,7 +31,7 @@ internal const val ANALYZE_RESULT_PROMPT = "analyze-result"
 
 private const val APPLICATION_JSON = "application/json"
 
-private const val RESOURCE_NOT_FOUND_CODE = -32002
+private const val RESOURCE_CONNECTION_FAILED_CODE = -32003
 
 internal fun registerMcpResourcesAndPrompts(
     server: Server,
@@ -38,27 +45,29 @@ internal fun registerMcpResourcesAndPrompts(
         description = "Saved safe-db connections (no secrets)",
         mimeType = APPLICATION_JSON,
     ) { _ ->
-        val page =
-            paginateList(
-                service.listConnections().map { it.toSummary() },
-                offset = 0,
-                limit = LIST_MAX_LIMIT,
-            )
-        ReadResourceResult(
-            contents =
-                listOf(
-                    jsonResource(
-                        CONNECTIONS_RESOURCE_URI,
-                        toolJson.encodeToString(
-                            ConnectionListResult(
-                                connections = page.items,
-                                totalCount = page.totalCount,
-                                truncated = page.truncated,
+        runMcpResource("Failed to list connections") {
+            val page =
+                paginateList(
+                    service.listConnections().map { it.toSummary() },
+                    offset = 0,
+                    limit = LIST_MAX_LIMIT,
+                )
+            ReadResourceResult(
+                contents =
+                    listOf(
+                        jsonResource(
+                            CONNECTIONS_RESOURCE_URI,
+                            toolJson.encodeToString(
+                                ConnectionListResult(
+                                    connections = page.items,
+                                    totalCount = page.totalCount,
+                                    truncated = page.truncated,
+                                ),
                             ),
                         ),
                     ),
-                ),
-        )
+            )
+        }
     }
 
     server.addResourceTemplate(
@@ -67,37 +76,45 @@ internal fun registerMcpResourcesAndPrompts(
         description = "Visible tables for a saved safe-db connection",
         mimeType = APPLICATION_JSON,
     ) { _, variables ->
-        val connectionId =
-            variables["connection_id"]?.takeIf { it.isNotBlank() }
-                ?: throw McpException(RESOURCE_NOT_FOUND_CODE, "Connection not found")
-        val tables =
-            visibleCatalog(service, schemaCache, connectionId, refresh = false).getOrElse {
-                throw McpException(RESOURCE_NOT_FOUND_CODE, "Connection not found")
-            }
-        val page =
-            paginateList(
-                tables.map { it.toSummary() },
-                offset = 0,
-                limit = LIST_MAX_LIMIT,
-            )
-        ReadResourceResult(
-            contents =
-                listOf(
-                    jsonResource(
-                        CONNECTION_TABLES_RESOURCE_TEMPLATE.replace(
-                            "{connection_id}",
-                            connectionId,
-                        ),
-                        toolJson.encodeToString(
-                            TableListResult(
-                                tables = page.items,
-                                totalCount = page.totalCount,
-                                truncated = page.truncated,
+        runMcpResource("Failed to read connection tables") {
+            val connectionId =
+                variables["connection_id"]?.takeIf { it.isNotBlank() }
+                    ?: throw McpException(
+                        RPCError.ErrorCode.RESOURCE_NOT_FOUND,
+                        "Connection not found",
+                    )
+            val tables =
+                visibleCatalog(service, schemaCache, connectionId, refresh = false).getOrElse {
+                    throw McpException(
+                        RPCError.ErrorCode.RESOURCE_NOT_FOUND,
+                        "Connection not found",
+                    )
+                }
+            val page =
+                paginateList(
+                    tables.map { it.toSummary() },
+                    offset = 0,
+                    limit = LIST_MAX_LIMIT,
+                )
+            ReadResourceResult(
+                contents =
+                    listOf(
+                        jsonResource(
+                            CONNECTION_TABLES_RESOURCE_TEMPLATE.replace(
+                                "{connection_id}",
+                                connectionId,
+                            ),
+                            toolJson.encodeToString(
+                                TableListResult(
+                                    tables = page.items,
+                                    totalCount = page.totalCount,
+                                    truncated = page.truncated,
+                                ),
                             ),
                         ),
                     ),
-                ),
-        )
+            )
+        }
     }
 
     server.addResourceTemplate(
@@ -106,22 +123,30 @@ internal fun registerMcpResourcesAndPrompts(
         description = "Column summary of a fetched safe-db result sample",
         mimeType = APPLICATION_JSON,
     ) { _, variables ->
-        val resultId =
-            variables["result_id"]?.takeIf { it.isNotBlank() }
-                ?: throw McpException(RESOURCE_NOT_FOUND_CODE, "Result not found")
-        val entry =
-            resultStore.getEntry(resultId)
-                ?: throw McpException(RESOURCE_NOT_FOUND_CODE, "Result not found")
-        val summary = buildResultSummary(resultId, entry.result)
-        ReadResourceResult(
-            contents =
-                listOf(
-                    jsonResource(
-                        RESULT_SUMMARY_RESOURCE_TEMPLATE.replace("{result_id}", resultId),
-                        toolJson.encodeToString(summary),
+        runMcpResource("Failed to read result summary") {
+            val resultId =
+                variables["result_id"]?.takeIf { it.isNotBlank() }
+                    ?: throw McpException(
+                        RPCError.ErrorCode.RESOURCE_NOT_FOUND,
+                        "Result not found",
+                    )
+            val entry =
+                resultStore.getEntry(resultId)
+                    ?: throw McpException(
+                        RPCError.ErrorCode.RESOURCE_NOT_FOUND,
+                        "Result not found",
+                    )
+            val summary = buildResultSummary(resultId, entry.result)
+            ReadResourceResult(
+                contents =
+                    listOf(
+                        jsonResource(
+                            RESULT_SUMMARY_RESOURCE_TEMPLATE.replace("{result_id}", resultId),
+                            toolJson.encodeToString(summary),
+                        ),
                     ),
-                ),
-        )
+            )
+        }
     }
 
     server.addPrompt(
@@ -218,6 +243,36 @@ private fun userWorkflowPrompt(
             ),
     )
 }
+
+private suspend fun runMcpResource(
+    fallback: String,
+    block: suspend () -> ReadResourceResult,
+): ReadResourceResult =
+    try {
+        block()
+    } catch (error: CancellationException) {
+        throw error
+    } catch (error: McpException) {
+        throw error
+    } catch (_: ConnectionNotFoundException) {
+        throw McpException(RPCError.ErrorCode.RESOURCE_NOT_FOUND, "Connection not found")
+    } catch (error: ConnectionFailedException) {
+        throw McpException(
+            RESOURCE_CONNECTION_FAILED_CODE,
+            error.message ?: fallback,
+            buildJsonObject { put("error", "connection_failed") },
+        )
+    } catch (error: PasswordNotFoundException) {
+        throw McpException(
+            RESOURCE_CONNECTION_FAILED_CODE,
+            error.message ?: fallback,
+            buildJsonObject { put("error", "connection_failed") },
+        )
+    } catch (error: Exception) {
+        val className = error::class.simpleName ?: error.javaClass.name
+        System.err.println("[safe-db-mcp] $fallback ($className)")
+        throw McpException(RPCError.ErrorCode.INTERNAL_ERROR, fallback)
+    }
 
 private fun jsonResource(uri: String, text: String): TextResourceContents =
     TextResourceContents(text = text, uri = uri, mimeType = APPLICATION_JSON)

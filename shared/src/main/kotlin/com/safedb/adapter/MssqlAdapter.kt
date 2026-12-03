@@ -242,13 +242,12 @@ object MssqlAdapter {
 }
 
 internal fun isMssqlTimeout(error: Throwable): Boolean =
-    generateSequence(error) { it.cause }
-        .any { cause ->
-            cause is SQLTimeoutException ||
-                cause is SocketTimeoutException ||
-                (cause is SQLException && cause.errorCode == 1222) ||
-                cause.message?.contains("timed out", ignoreCase = true) == true
-        }
+    collectThrowableChain(error).any { cause ->
+        cause is SQLTimeoutException ||
+            cause is SocketTimeoutException ||
+            (cause is SQLException && cause.errorCode == 1222) ||
+            cause.message?.contains("timed out", ignoreCase = true) == true
+    }
 
 private fun mssqlQueryTimedOut(
     timeoutMs: Int,
@@ -259,8 +258,9 @@ private fun mssqlQueryTimedOut(
     val closed = runCatching { connection.isClosed }.getOrDefault(true)
     val deadConnection =
         closed ||
-            generateSequence(error) { it.cause }
-                .any { cause -> cause is SQLTimeoutException || cause is SocketTimeoutException }
+            collectThrowableChain(error).any { cause ->
+                cause is SQLTimeoutException || cause is SocketTimeoutException
+            }
     return QueryTimedOutException(timeoutMs, error, deadConnection)
 }
 

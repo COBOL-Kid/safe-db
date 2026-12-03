@@ -31,6 +31,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.safedb.AppRoute
 import com.safedb.model.HistoryEntry
@@ -61,11 +62,15 @@ fun HistoryScreen(
     viewModel: AppViewModel,
     onRerun: (HistoryEntry) -> Unit,
     onNavigate: (AppRoute) -> Unit,
+    queryRestoreError: String? = null,
+    onDismissQueryRestoreError: () -> Unit = viewModel::dismissQueryRestoreError,
 ) {
     val entries by viewModel.history.entries.collectAsState()
     val loading by viewModel.history.loading.collectAsState()
     val historyError by viewModel.history.error.collectAsState()
     val savedQueryError by viewModel.savedQueries.error.collectAsState()
+    val vmQueryRestoreError by viewModel.queryRestoreError.collectAsState()
+    val visibleQueryRestoreError = queryRestoreError ?: vmQueryRestoreError
     var showClearConfirm by remember { mutableStateOf(false) }
     var pendingDelete by remember { mutableStateOf<HistoryEntry?>(null) }
     var showSavePrompt by remember { mutableStateOf(false) }
@@ -157,12 +162,18 @@ fun HistoryScreen(
         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 
         val visibleError = historyError ?: savedQueryError
-        visibleError?.let { error ->
-            MessageBanner(
-                text = error,
-                kind = BannerKind.ERROR,
-                modifier = Modifier.padding(horizontal = 32.dp, vertical = 12.dp),
-            )
+        if (visibleError != null || visibleQueryRestoreError != null) {
+            Column(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 32.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                visibleError?.let { error -> MessageBanner(text = error, kind = BannerKind.ERROR) }
+                visibleQueryRestoreError?.let { error ->
+                    MessageBanner(text = error, kind = BannerKind.ERROR) {
+                        SecondaryButton(onClick = onDismissQueryRestoreError) { Text("Dismiss") }
+                    }
+                }
+            }
         }
 
         when {
@@ -212,7 +223,7 @@ private fun HistoryEntryCard(
     AppCard(modifier = Modifier.testTag("history-entry-${entry.id}")) {
         Row(
             modifier = Modifier.fillMaxWidth().padding(16.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
             verticalAlignment = Alignment.Top,
         ) {
             Column(modifier = Modifier.weight(1f)) {
@@ -224,6 +235,10 @@ private fun HistoryEntryCard(
                         entry.connectionName,
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
                     )
                     StatusChip(
                         text = if (entry.error != null) "failed" else "${entry.rowCount} rows",
@@ -235,6 +250,8 @@ private fun HistoryEntryCard(
                         formatTime(entry.timestamp),
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        softWrap = false,
                     )
                 }
                 Text(

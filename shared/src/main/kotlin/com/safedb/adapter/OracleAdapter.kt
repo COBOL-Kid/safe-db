@@ -8,22 +8,34 @@ import com.safedb.model.IndexCapabilities
 import com.safedb.model.QueryResult
 import com.safedb.model.Schema
 import com.safedb.model.SortDirection
+import com.safedb.model.isAsciiConnectChar
+import com.safedb.model.isValidIpv6HostLiteral
 import com.zaxxer.hikari.HikariDataSource
 import java.util.UUID
 
 internal fun oracleEncodeConnectQueryValue(value: String): String =
     buildString(value.length) {
         for (byte in value.toByteArray()) {
-            val ch = byte.toInt().toChar()
-            if (isSafeOracleConnectChar(ch)) append(ch) else append("%${"%02X".format(byte)}")
+            val unsigned = byte.toInt() and 0xFF
+            val ch = unsigned.toChar()
+            if (unsigned < 0x80 && isSafeOracleConnectChar(ch)) {
+                append(ch)
+            } else {
+                append("%${"%02X".format(unsigned)}")
+            }
         }
     }
 
-private fun isSafeOracleConnectChar(ch: Char): Boolean = ch.isLetterOrDigit() || ch in "-_./"
+private fun isSafeOracleConnectChar(ch: Char): Boolean = isAsciiConnectChar(ch) || ch == '/'
 
-internal fun oracleValidateConnectField(field: String, label: String): Result<Unit> {
+internal fun oracleValidateConnectField(
+    field: String,
+    label: String,
+    allowIpv6: Boolean = label.equals("Host", ignoreCase = true),
+): Result<Unit> {
     if (field.isEmpty()) return Result.failure(IllegalArgumentException("$label must not be empty"))
-    if (field.any { !(it.isLetterOrDigit() || it == '.' || it == '-' || it == '_') }) {
+    if (allowIpv6 && isValidIpv6HostLiteral(field)) return Result.success(Unit)
+    if (field.any { !isAsciiConnectChar(it) }) {
         return Result.failure(IllegalArgumentException("$label contains invalid characters"))
     }
     return Result.success(Unit)

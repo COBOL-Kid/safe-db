@@ -334,7 +334,7 @@ fun displayColumnLabel(raw: String): String = raw.replace(GENERATED_ALIAS_PREFIX
 
 // Longest alias whose `alias__` prefixes the result name; longest wins when one alias prefixes
 // another, and columns may themselves contain underscores.
-private fun aliasPrefixOf(raw: String, tables: List<TableRef>): String? =
+internal fun aliasPrefixOf(raw: String, tables: List<TableRef>): String? =
     tables
         .map { it.alias }
         .filter { raw.length > it.length + 2 && raw.startsWith("${it}__") }
@@ -420,6 +420,34 @@ internal fun defaultMeasureLabel(
     if (fn == MeasureFn.Count) return source?.let { "Count $it" } ?: "Count"
     val counting = fn == MeasureFn.CountNumbers || fn == MeasureFn.CountDistinct
     return "${fn.shortLabel} ${source ?: if (counting) "values" else "value"}"
+}
+
+fun removePivotMeasure(config: ExploreConfig, measure: PivotMeasure): ExploreConfig {
+    val remaining = config.measures - measure
+    val removedAlias = measure.alias
+    if (remaining.any { it.alias == removedAlias }) return config.copy(measures = remaining)
+    fun PivotDimension.pruneSort() =
+        if (sortMeasureAlias == removedAlias) {
+            copy(
+                sortMeasureAlias = null,
+                sortMode =
+                    when (sortMode) {
+                        DimensionSortMode.ValueAscending -> DimensionSortMode.LabelAscending
+                        DimensionSortMode.ValueDescending -> DimensionSortMode.LabelDescending
+                        else -> sortMode
+                    },
+            )
+        } else {
+            this
+        }
+    return config.copy(
+        rowDimensions = config.rowDimensions.map { it.pruneSort() },
+        columnDimensions = config.columnDimensions.map { it.pruneSort() },
+        measures = remaining,
+        filters =
+            config.filters.filterNot { it is PivotFilter.Value && it.measureAlias == removedAlias },
+        sort = config.sort?.takeUnless { it.target == ExploreSortTarget.Measure(removedAlias) },
+    )
 }
 
 private fun defaultCurrencyCode(): String = runCatching {

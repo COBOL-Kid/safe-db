@@ -113,6 +113,25 @@ class SchemaViewModel(
         }
     }
 
+    internal fun adoptLoadedSchema(
+        connectionId: String,
+        loaded: Schema,
+        selection: SchemaSelectionIntent = SchemaSelectionIntent.Unselected,
+        onUnavailableSelection: ((SchemaSelectionIntent) -> Unit)? = null,
+    ) {
+        // Invalidate any in-flight load() so stale completions/failures cannot overwrite this
+        // schema.
+        requestGeneration += 1
+        requestedConnectionId = null
+        loading = false
+        error = null
+        search = ""
+        schema = loaded
+        loadedConnectionId = connectionId
+        onConnectionReachable(connectionId)
+        applySelection(selection, onUnavailableSelection)
+    }
+
     fun selectSchema(schema: String?) {
         selectedSchema = schema?.takeIf { it in schemaOptions }
         preferredSchemaWarning = null

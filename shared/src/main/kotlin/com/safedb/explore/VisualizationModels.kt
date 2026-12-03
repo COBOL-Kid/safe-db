@@ -50,6 +50,33 @@ data class VisualizationConfig(
     }
 }
 
+fun normalizeMeasureAxes(values: List<VisualizationMeasure>): List<VisualizationMeasure> =
+    if (values.none { it.axis == ValueAxis.Primary }) {
+        values.mapIndexed { index, measure ->
+            if (index == 0) measure.copy(axis = ValueAxis.Primary) else measure
+        }
+    } else {
+        values
+    }
+
+fun removeVisualizationMeasure(
+    config: VisualizationConfig,
+    measure: VisualizationMeasure,
+): VisualizationConfig {
+    val remaining = normalizeMeasureAxes(config.values - measure)
+    val stillPresent = remaining.any { it.alias == measure.alias }
+    return config.copy(
+        values = remaining,
+        filters =
+            if (stillPresent) config.filters
+            else {
+                config.filters.filterNot {
+                    it is PivotFilter.Value && it.measureAlias == measure.alias
+                }
+            },
+    )
+}
+
 @Serializable
 enum class ChartType {
     Auto,

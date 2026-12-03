@@ -41,6 +41,7 @@ import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.safedb.explore.ExploreMode
 import com.safedb.explore.ExploreRecipe
@@ -565,30 +566,49 @@ private fun ExplorePreviewErrorBanner(error: String?) {
 
 @Composable
 private fun ExportBar(viewModel: ExploreViewModel, actions: @Composable () -> Unit) {
-    Row(
+    val hasStatus = viewModel.exportMessage != null || viewModel.exportError != null
+    Column(
         modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
-        verticalAlignment = Alignment.CenterVertically,
+        verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        viewModel.exportMessage?.let {
-            Text(
-                it,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+        if (hasStatus) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                val statusText = viewModel.exportError ?: viewModel.exportMessage.orEmpty()
+                val statusColor =
+                    if (viewModel.exportError != null) MaterialTheme.colorScheme.error
+                    else MaterialTheme.colorScheme.onSurfaceVariant
+                Text(
+                    statusText,
+                    modifier = Modifier.weight(1f),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = statusColor,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                SecondaryButton(onClick = viewModel::clearExportMessages) {
+                    Text("Dismiss", maxLines = 1, softWrap = false)
+                }
+            }
         }
-        viewModel.exportError?.let {
-            Text(
-                it,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.error,
-            )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.End,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (viewModel.exporting) {
+                Text(
+                    "Exporting…",
+                    style = MaterialTheme.typography.bodySmall,
+                    maxLines = 1,
+                    softWrap = false,
+                )
+            }
+            actions()
         }
-        Box(modifier = Modifier.weight(1f))
-        if (viewModel.exportMessage != null || viewModel.exportError != null) {
-            SecondaryButton(onClick = viewModel::clearExportMessages) { Text("Dismiss") }
-        }
-        if (viewModel.exporting) Text("Exporting…", style = MaterialTheme.typography.bodySmall)
-        actions()
     }
 }
 
@@ -605,14 +625,14 @@ private fun ExploreExportBar(
             onClick = onExportHtml,
             enabled = enabled && !viewModel.exporting,
         ) {
-            Text("Export HTML")
+            Text("Export HTML", maxLines = 1, softWrap = false)
         }
         PrimaryButton(
             modifier = Modifier.padding(start = 8.dp),
             onClick = onExport,
             enabled = enabled && !viewModel.exporting,
         ) {
-            Text("Export CSV")
+            Text("Export CSV", maxLines = 1, softWrap = false)
         }
     }
 }
@@ -631,21 +651,21 @@ private fun VisualizationExportBar(
             onClick = onExportHtml,
             enabled = enabled && !viewModel.exporting,
         ) {
-            Text("Export HTML")
+            Text("Export HTML", maxLines = 1, softWrap = false)
         }
         SecondaryButton(
             modifier = Modifier.padding(start = 8.dp),
             onClick = onExportCsv,
             enabled = enabled && !viewModel.exporting,
         ) {
-            Text("Export chart data")
+            Text("Export chart data", maxLines = 1, softWrap = false)
         }
         PrimaryButton(
             modifier = Modifier.padding(start = 8.dp),
             onClick = onExportPng,
             enabled = enabled && !viewModel.exporting,
         ) {
-            Text("Export PNG")
+            Text("Export PNG", maxLines = 1, softWrap = false)
         }
     }
 }
@@ -667,13 +687,16 @@ internal fun exploreExportFileName(stem: String, extension: String): String {
     return "explore-$safeName.$extension"
 }
 
+internal fun normalizeExportFile(file: File, extension: String): File =
+    if (file.extension.equals(extension, ignoreCase = true)) file
+    else File("${file.path}.$extension")
+
 private fun chooseExportFile(
     stem: String,
     extension: String,
     parent: java.awt.Component? = null,
-): java.nio.file.Path? {
-    val file =
-        chooseAppFile(
+): java.nio.file.Path? =
+    chooseAppFile(
             open = false,
             title = "Export Explore ${extension.uppercase()}",
             suggestedFileName = exploreExportFileName(stem, extension),
@@ -683,7 +706,6 @@ private fun chooseExportFile(
                     extension,
                 ),
             parent = parent,
-        ) ?: return null
-    return if (file.extension.equals(extension, ignoreCase = true)) file.toPath()
-    else File("${file.path}.$extension").toPath()
-}
+            normalizeSaveFile = { normalizeExportFile(it, extension) },
+        )
+        ?.toPath()

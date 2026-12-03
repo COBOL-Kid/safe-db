@@ -12,6 +12,7 @@ import java.util.LinkedHashMap
 import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -67,21 +68,24 @@ internal class ResultStore(
         var artifactBytes: Long? = null
         var inserted = false
         try {
-            try {
-                val written =
-                    withContext(Dispatchers.IO) {
+            val written =
+                withContext(Dispatchers.IO) {
+                    try {
                         writeJsonl(path, result)
                         restrictToOwnerReadWrite(path)
                         val bytes = Files.size(path)
                         onAfterJsonlWrite()
                         bytes to path.toString()
+                    } catch (error: CancellationException) {
+                        throw error
+                    } catch (_: Exception) {
+                        runCatching { Files.deleteIfExists(path) }
+                        null
                     }
+                }
+            if (written != null) {
                 artifactBytes = written.first
                 artifactPath = written.second
-            } catch (error: CancellationException) {
-                throw error
-            } catch (_: Exception) {
-                runCatching { Files.deleteIfExists(path) }
             }
 
             mutex.withLock {
@@ -101,7 +105,9 @@ internal class ResultStore(
         } finally {
             // Cancel after a successful write must not leave an untracked JSONL on disk.
             if (!inserted) {
-                runCatching { Files.deleteIfExists(path) }
+                withContext(NonCancellable + Dispatchers.IO) {
+                    runCatching { Files.deleteIfExists(path) }
+                }
             }
         }
     }

@@ -472,7 +472,7 @@ internal fun pivotResultReceipt(
     val receipt =
         PivotResultReceipt(
             resultId = resultId,
-            columns = preview.result.columns,
+            columns = deduplicateColumns(preview.result.columns),
             rowCount = preview.result.rowCount,
             sampleCapped = entry.result.truncated,
             pivotTruncated =

@@ -7,6 +7,7 @@ import com.safedb.model.ConnectionDef
 import com.safedb.model.QuerySpec
 import com.safedb.resolveConnectionSchemaSelection
 import com.safedb.resolveQuerySchemaSelection
+import com.safedb.service.ConnectionNotFoundException
 import com.safedb.service.DispatchingSafeDbService
 import com.safedb.service.SafeDbService
 import kotlin.time.Duration
@@ -73,6 +74,9 @@ class AppViewModel(
     val pendingRecipeRun: StateFlow<PendingRecipeRun?> = _pendingRecipeRun.asStateFlow()
     private val _recipeApplyNotice = MutableStateFlow<String?>(null)
     val recipeApplyNotice: StateFlow<String?> = _recipeApplyNotice.asStateFlow()
+    private var restoreGeneration = 0
+    private val _queryRestoreError = MutableStateFlow<String?>(null)
+    val queryRestoreError: StateFlow<String?> = _queryRestoreError.asStateFlow()
 
     private val _initialLoading = MutableStateFlow(true)
     val initialLoading: StateFlow<Boolean> = _initialLoading.asStateFlow()
@@ -106,16 +110,60 @@ class AppViewModel(
         selection: SchemaSelectionIntent = resolveQuerySchemaSelection(spec),
         onComplete: (Boolean) -> Unit = {},
     ) {
-        // SchemaViewModel.load early-returns when this connection is already loaded; clear() would
-        // bump requestGeneration and force a redundant introspection.
-        if (schema.loadedConnectionId != connectionId || schema.schema == null) {
-            schema.clear()
+        val generation = ++restoreGeneration
+        _queryRestoreError.value = null
+        val existingSchema = schema.schema.takeIf { schema.loadedConnectionId == connectionId }
+        if (existingSchema != null) {
+            schema.adoptLoadedSchema(connectionId, existingSchema, selection)
+            query.restoreFromSpec(spec, existingSchema.tables)
+            onComplete(true)
+            return
         }
-        schema.load(connectionId, selection = selection) { loaded ->
-            if (loaded) {
-                query.restoreFromSpec(spec, schema.tables)
+        // Fetch before adopting so a failed restore keeps the previous Builder schema and query
+        // intact.
+        scope.launch {
+            try {
+                val loaded = service.getSchema(connectionId)
+                if (generation != restoreGeneration) {
+                    onComplete(false)
+                    return@launch
+                }
+                schema.adoptLoadedSchema(connectionId, loaded, selection)
+                query.restoreFromSpec(spec, loaded.tables)
+                onComplete(true)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (generation != restoreGeneration) {
+                    onComplete(false)
+                    return@launch
+                }
+                _queryRestoreError.value = formatQueryRestoreError(connectionId, e)
+                onComplete(false)
             }
-            onComplete(loaded)
+        }
+    }
+
+    fun dismissQueryRestoreError() {
+        _queryRestoreError.value = null
+    }
+
+    internal fun cancelPendingQueryRestore() {
+        restoreGeneration++
+        _queryRestoreError.value = null
+    }
+
+    private fun formatQueryRestoreError(connectionId: String, error: Exception): String {
+        if (error is ConnectionNotFoundException) {
+            return "Could not restore query: the saved connection no longer exists."
+        }
+        val connectionName =
+            connections.connections.value.firstOrNull { it.id == connectionId }?.name
+        val detail = error.message?.takeIf { it.isNotBlank() } ?: error.toString()
+        return if (connectionName != null) {
+            "Could not restore query for $connectionName: $detail"
+        } else {
+            "Could not restore query: $detail"
         }
     }
 
@@ -289,16 +337,21 @@ class AppViewModel(
         onSelectConnection: (SchemaSelectionIntent) -> Unit,
         onRestored: () -> Unit = {},
     ) {
-        val selection =
-            recipe.querySpec?.let(::resolveQuerySchemaSelection)
-                ?: resolveConnectionSchemaSelection(connection.id, settings.settings.value)
-        onSelectConnection(selection)
-        closeExplore()
-        runRecipe(connection, recipe) {
-            // Builder reads VM confirmation after navigate.
-            if (recipe.querySpec != null) {
+        val spec = recipe.querySpec
+        if (spec != null) {
+            val selection = resolveQuerySchemaSelection(spec)
+            // Defer switching active connection and closing Explore until schema/query restore
+            // succeeds so a failed restore keeps the current workspace intact.
+            runRecipe(connection, recipe) {
+                onSelectConnection(selection)
+                closeExplore()
                 onRestored()
             }
+        } else {
+            onSelectConnection(
+                resolveConnectionSchemaSelection(connection.id, settings.settings.value),
+            )
+            closeExplore()
         }
     }
 

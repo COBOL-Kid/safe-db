@@ -14,6 +14,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEvent
 import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
@@ -22,7 +23,10 @@ import com.safedb.model.ColumnInfo
 import com.safedb.model.Dialect
 import com.safedb.model.Schema
 import com.safedb.model.TableInfo
+import com.safedb.query.sql.SqlCompletionItem
+import com.safedb.query.sql.SqlCompletionKind
 import com.safedb.query.sql.SqlCompletionRequest
+import com.safedb.query.sql.SqlCompletionResult
 import com.safedb.ui.components.PrimaryButton
 import com.safedb.ui.theme.SafeDbTheme
 import kotlin.test.Test
@@ -169,6 +173,127 @@ class SqlEditorCompletionStateTest {
             scene.settle()
             assertEquals("SELECT id FROM public.", value.text)
             assertNotNull(scene.findContaining("T, users"))
+        }
+    }
+
+    @Test
+    fun exactCompletionMatchIgnoresCaseAndRejectsPartialOrOutOfBoundsSpans() {
+        val item = SqlCompletionItem("users", "users", SqlCompletionKind.Table, "public")
+        assertTrue(
+            isExactCompletionMatch(
+                "SELECT id FROM USERS",
+                SqlCompletionResult(listOf(item), replaceStart = 15, replaceEnd = 20),
+                item,
+            ),
+        )
+        assertFalse(
+            isExactCompletionMatch(
+                "SELECT id FROM u",
+                SqlCompletionResult(listOf(item), replaceStart = 15, replaceEnd = 16),
+                item,
+            ),
+        )
+        assertFalse(
+            isExactCompletionMatch(
+                "SELECT",
+                SqlCompletionResult(listOf(item), replaceStart = 0, replaceEnd = 12),
+                item,
+            ),
+        )
+    }
+
+    @OptIn(ExperimentalComposeUiApi::class, InternalComposeUiApi::class)
+    @Test
+    fun enterOnExactCompletionMatchClosesPopupWithoutSwallowingNewlineAndTabStillAccepts() {
+        var value by mutableStateOf(TextFieldValue("SELECT id FROM u", TextRange(16)))
+        withComposeScene(
+            width = 640,
+            height = 360,
+            content = {
+                SafeDbTheme(isDark = false) {
+                    SqlEditor(
+                        value = value,
+                        onValueChange = { value = it },
+                        dialect = Dialect.Postgres,
+                        schema = schema,
+                        defaultSchema = "public",
+                        enabled = true,
+                        onRun = {},
+                        modifier = Modifier.fillMaxWidth().height(200.dp),
+                    )
+                }
+            },
+        ) { scene ->
+            val editor = scene.requireContaining("SELECT id FROM u")
+            editor.config[SemanticsActions.RequestFocus].action!!.invoke()
+            scene.settle()
+
+            // Partial match: Tab completes "users".
+            scene.sendKeyEvent(KeyEvent(Key.Spacebar, KeyEventType.KeyDown, isCtrlPressed = true))
+            scene.settle()
+            assertNotNull(scene.findContaining("T, users"))
+            scene.sendKeyEvent(KeyEvent(Key.Tab, KeyEventType.KeyDown))
+            scene.settle()
+            assertEquals("SELECT id FROM users", value.text)
+            assertNull(scene.findContaining("T, users"))
+
+            // Exact match with popup open: Enter closes popup and does not replace text, leaving
+            // Enter free for newline.
+            scene.sendKeyEvent(KeyEvent(Key.Spacebar, KeyEventType.KeyDown, isCtrlPressed = true))
+            scene.settle()
+            assertNotNull(scene.findContaining("T, users"))
+            scene.sendKeyEvent(KeyEvent(Key.Enter, KeyEventType.KeyDown))
+            scene.settle()
+            assertNull(scene.findContaining("T, users"))
+            assertEquals("SELECT id FROM users\n", value.text)
+        }
+    }
+
+    @OptIn(ExperimentalComposeUiApi::class, InternalComposeUiApi::class)
+    @Test
+    fun scrolledEditorAnchorsCompletionPopupInsideEditorViewport() {
+        val prefix = (1..14).joinToString("\n") { "-- line $it" } + "\nSELECT id FROM u"
+        var value by mutableStateOf(TextFieldValue(prefix, TextRange(prefix.length)))
+
+        withComposeScene(
+            width = 640,
+            height = 480,
+            content = {
+                SafeDbTheme(isDark = false) {
+                    SqlEditor(
+                        value = value,
+                        onValueChange = { value = it },
+                        dialect = Dialect.Postgres,
+                        schema = schema,
+                        defaultSchema = "public",
+                        enabled = true,
+                        onRun = {},
+                        modifier = Modifier.fillMaxWidth().height(190.dp).testTag("sql-editor"),
+                    )
+                }
+            },
+        ) { scene ->
+            val editorNode = scene.requireByTag("sql-editor")
+            scene
+                .requireContaining("SELECT id FROM u")
+                .config[SemanticsActions.RequestFocus]
+                .action!!
+                .invoke()
+            scene.settle()
+            scene.scrollTagged("sql-editor", deltaY = 6f, times = 10)
+            scene.sendKeyEvent(KeyEvent(Key.Spacebar, KeyEventType.KeyDown, isCtrlPressed = true))
+            scene.settle()
+
+            val popup = scene.requireContaining("T, users").boundsInRoot
+            val editor = editorNode.boundsInRoot
+            assertTrue(
+                popup.top >= editor.top + 12f - 1f,
+                "popup top ${popup.top} drifted above editor ${editor.top}",
+            )
+            assertTrue(
+                popup.top <= editor.bottom + 1f,
+                "popup top ${popup.top} detached below scrolled editor ${editor.bottom}",
+            )
         }
     }
 }

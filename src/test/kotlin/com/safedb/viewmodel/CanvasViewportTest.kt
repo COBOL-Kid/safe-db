@@ -53,6 +53,30 @@ class CanvasViewportStateTest {
     }
 
     @Test
+    fun fitSupportsAsymmetricTopAndBottomPadding() {
+        val viewport = CanvasViewportState()
+        val window = Size(1_000f, 500f)
+
+        val wide = Rect(0f, 0f, 800f, 400f)
+        viewport.fit(wide, window, padding = 36f, topPadding = 62f, bottomPadding = 56f)
+        val wideLeft = wide.left * viewport.zoom + viewport.pan.x
+        val wideRight = wide.right * viewport.zoom + viewport.pan.x
+        val wideTop = wide.top * viewport.zoom + viewport.pan.y
+        val wideBottom = wide.bottom * viewport.zoom + viewport.pan.y
+        assertTrue(wideLeft >= 36f - 0.001f)
+        assertTrue(wideRight <= 964f + 0.001f)
+        assertTrue(wideTop >= 62f - 0.001f)
+        assertTrue(wideBottom <= 444f + 0.001f)
+
+        val tall = Rect(0f, 0f, 400f, 600f)
+        viewport.fit(tall, window, padding = 36f, topPadding = 62f, bottomPadding = 56f)
+        val tallTop = tall.top * viewport.zoom + viewport.pan.y
+        val tallBottom = tall.bottom * viewport.zoom + viewport.pan.y
+        assertEquals(62f, tallTop, 0.001f)
+        assertEquals(444f, tallBottom, 0.001f)
+    }
+
+    @Test
     fun resetRestoresTheDefaultViewWithoutTouchingContent() {
         val viewport = CanvasViewportState()
         viewport.setZoom(1.5f, Offset(300f, 200f))

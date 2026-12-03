@@ -5,20 +5,28 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.ImageComposeScene
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.TextRange
 import com.safedb.model.ColumnInfo
+import com.safedb.model.FilterGroup
 import com.safedb.model.FilterLiteral
 import com.safedb.model.FilterNode
 import com.safedb.model.FilterOp
 import com.safedb.model.FilterSpec
 import com.safedb.model.FilterValue
+import com.safedb.model.GroupConnector
 import com.safedb.model.LiteralKind
 import com.safedb.model.TableInfo
+import com.safedb.query.hasIncompleteFilterValues
 import com.safedb.service.FakeSafeDbServiceSupport
 import com.safedb.ui.theme.SafeDbTheme
 import com.safedb.viewmodel.QueryViewModel
 import kotlin.math.abs
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 import kotlinx.coroutines.CoroutineScope
@@ -170,6 +178,298 @@ class FilterRowLayoutTest {
                 "timestamp field was ${value.boundsInRoot.width}px at ${sceneWidth}px",
             )
             scene.assertNoHorizontalOverflow(sceneWidth)
+        }
+    }
+
+    @Test
+    fun filterListChipWidthsAndFilterNodeCountingBehaveAsExpected() {
+        assertTrue(
+            filterListValueWidthDp(LiteralKind.Text) > filterListValueWidthDp(LiteralKind.Int),
+        )
+        assertEquals(
+            FILTER_SINGLE_VALUE_WIDTH_DP,
+            filterListValueWidthDp(LiteralKind.DateTime),
+        )
+        val nested =
+            FilterGroup(
+                id = "g0",
+                connector = GroupConnector.And,
+                children =
+                    listOf(
+                        FilterNode.Leaf(customerIdInListFilter),
+                        FilterNode.Group(
+                            FilterGroup(
+                                id = "g1",
+                                connector = GroupConnector.Or,
+                                children = listOf(FilterNode.Leaf(betweenFilter)),
+                            ),
+                        ),
+                    ),
+            )
+        assertEquals(3, countFilterNodes(nested))
+    }
+
+    @OptIn(ExperimentalComposeUiApi::class)
+    @Test
+    fun rapidCommaSeparatedInListInputSplitsWithoutSwallowingCommaOrReversingDigits() {
+        val initialFilter =
+            FilterSpec(
+                id = "f-rapid-in",
+                tableAlias = "t0",
+                column = "customer_id",
+                op = FilterOp.In,
+                value = FilterValue.ListValue(listOf(FilterLiteral(LiteralKind.Int, ""))),
+            )
+        val viewModel = filterRowViewModel(ordersTable, initialFilter)
+
+        withComposeScene(
+            width = 720,
+            height = 220,
+            content = {
+                val leaf = (viewModel.filters.children.single() as FilterNode.Leaf).spec
+                SafeDbTheme(isDark = false) {
+                    Box(Modifier.fillMaxWidth()) {
+                        FilterRow(
+                            queryViewModel = viewModel,
+                            filter = leaf,
+                            path = listOf(0),
+                        )
+                    }
+                }
+            },
+        ) { scene ->
+            fun inputField(index: Int) =
+                scene.requireContaining("Filter value $index for customer_id").let { container ->
+                    scene.allSemanticsNodes().first { node ->
+                        SemanticsActions.SetText in node.config &&
+                            node.boundsInRoot.left >= container.boundsInRoot.left - 1f &&
+                            node.boundsInRoot.right <= container.boundsInRoot.right + 1f &&
+                            node.boundsInRoot.top >= container.boundsInRoot.top - 1f &&
+                            node.boundsInRoot.bottom <= container.boundsInRoot.bottom + 1f
+                    }
+                }
+
+            inputField(1).config[SemanticsActions.RequestFocus].action!!.invoke()
+            scene.settle()
+
+            // Type "1," then immediately "2" before settling focus onto the newly created chip 2.
+            inputField(1).config[SemanticsActions.SetText].action!!.invoke(AnnotatedString("1,"))
+            inputField(1).config[SemanticsActions.SetText].action!!.invoke(AnnotatedString("12"))
+            scene.settle()
+            scene.settle()
+
+            // Chip 2 now has focus with caret at the end of "2".
+            val chip2 = inputField(2)
+            assertEquals(TextRange(1), chip2.config[SemanticsProperties.TextSelectionRange])
+
+            // Typing "," at the caret appends after "2" (not ",2") and opens chip 3.
+            chip2.config[SemanticsActions.InsertTextAtCursor].action!!.invoke(AnnotatedString(","))
+            scene.settle()
+
+            inputField(3)
+                .config[SemanticsActions.InsertTextAtCursor]
+                .action!!
+                .invoke(AnnotatedString("3"))
+            scene.settle()
+
+            val literals =
+                ((viewModel.filters.children.single() as FilterNode.Leaf).spec.value
+                        as FilterValue.ListValue)
+                    .literals
+                    .map { it.text }
+            assertEquals(listOf("1", "2", "3"), literals)
+        }
+    }
+
+    @OptIn(ExperimentalComposeUiApi::class)
+    @Test
+    fun addValueButtonFocusesNewChipAndCommaTypingDoesNotLeaveEmptyChip() {
+        val numericFilter =
+            FilterSpec(
+                id = "f-add-num",
+                tableAlias = "t0",
+                column = "customer_id",
+                op = FilterOp.In,
+                value = FilterValue.ListValue(listOf(FilterLiteral(LiteralKind.Int, "5"))),
+            )
+        val numericVm = filterRowViewModel(ordersTable, numericFilter)
+
+        withComposeScene(
+            width = 720,
+            height = 220,
+            content = {
+                val leaf = (numericVm.filters.children.single() as FilterNode.Leaf).spec
+                SafeDbTheme(isDark = false) {
+                    Box(Modifier.fillMaxWidth()) {
+                        FilterRow(
+                            queryViewModel = numericVm,
+                            filter = leaf,
+                            path = listOf(0),
+                        )
+                    }
+                }
+            },
+        ) { scene ->
+            fun inputField(index: Int) =
+                scene.requireContaining("Filter value $index for customer_id").let { container ->
+                    scene.allSemanticsNodes().first { node ->
+                        SemanticsActions.SetText in node.config &&
+                            node.boundsInRoot.left >= container.boundsInRoot.left - 1f &&
+                            node.boundsInRoot.right <= container.boundsInRoot.right + 1f &&
+                            node.boundsInRoot.top >= container.boundsInRoot.top - 1f &&
+                            node.boundsInRoot.bottom <= container.boundsInRoot.bottom + 1f
+                    }
+                }
+
+            fun listTexts() =
+                ((numericVm.filters.children.single() as FilterNode.Leaf).spec.value
+                        as FilterValue.ListValue)
+                    .literals
+                    .map { it.text }
+
+            // Clicking "+" appends chip 2 and focuses it immediately.
+            scene.click(scene.requireContaining("Add value").boundsInRoot.center)
+            scene.settle()
+            scene.settle()
+
+            val chip2 = inputField(2)
+            assertEquals(true, chip2.config[SemanticsProperties.Focused])
+
+            // Typing ",6,7" into the newly focused chip yields ["5", "6", "7"] with no empty chip.
+            for (ch in listOf(",", "6", ",", "7")) {
+                val focusedField =
+                    scene.allSemanticsNodes().first { node ->
+                        SemanticsActions.InsertTextAtCursor in node.config &&
+                            node.config[SemanticsProperties.Focused]
+                    }
+                focusedField.config[SemanticsActions.InsertTextAtCursor]
+                    .action!!
+                    .invoke(AnnotatedString(ch))
+                scene.settle()
+            }
+            assertEquals(listOf("5", "6", "7"), listTexts())
+            assertFalse(hasIncompleteFilterValues(numericVm.spec))
+
+            // Clicking "+" again, then returning to chip 3 ("7") and typing ",8,9" reuses the
+            // trailing blank chip rather than leaving one behind.
+            scene.click(scene.requireContaining("Add value").boundsInRoot.center)
+            scene.settle()
+            assertEquals(listOf("5", "6", "7", ""), listTexts())
+
+            val chip3 = inputField(3)
+            chip3.config[SemanticsActions.RequestFocus].action!!.invoke()
+            scene.settle()
+            chip3.config[SemanticsActions.SetSelection].action!!.invoke(1, 1, false)
+            scene.settle()
+
+            for (ch in listOf(",", "8", ",", "9")) {
+                val focusedField =
+                    scene.allSemanticsNodes().first { node ->
+                        SemanticsActions.InsertTextAtCursor in node.config &&
+                            node.config[SemanticsProperties.Focused]
+                    }
+                focusedField.config[SemanticsActions.InsertTextAtCursor]
+                    .action!!
+                    .invoke(AnnotatedString(ch))
+                scene.settle()
+            }
+            assertEquals(listOf("5", "6", "7", "8", "9"), listTexts())
+            assertFalse(hasIncompleteFilterValues(numericVm.spec))
+        }
+
+        // Clicking "+" on a Text IN filter also focuses the newly added chip.
+        val textFilter =
+            FilterSpec(
+                id = "f-add-text",
+                tableAlias = "t0",
+                column = "full_name",
+                op = FilterOp.In,
+                value = FilterValue.ListValue(listOf(FilterLiteral(LiteralKind.Text, "alice"))),
+            )
+        val textVm = filterRowViewModel(customersTable, textFilter)
+        withComposeScene(
+            width = 720,
+            height = 220,
+            content = {
+                val leaf = (textVm.filters.children.single() as FilterNode.Leaf).spec
+                SafeDbTheme(isDark = false) {
+                    Box(Modifier.fillMaxWidth()) {
+                        FilterRow(
+                            queryViewModel = textVm,
+                            filter = leaf,
+                            path = listOf(0),
+                        )
+                    }
+                }
+            },
+        ) { scene ->
+            scene.click(scene.requireContaining("Add value").boundsInRoot.center)
+            scene.settle()
+            scene.settle()
+
+            val container2 = scene.requireContaining("Filter value 2 for full_name")
+            val chip2 =
+                scene.allSemanticsNodes().first { node ->
+                    SemanticsActions.SetText in node.config &&
+                        node.boundsInRoot.left >= container2.boundsInRoot.left - 1f &&
+                        node.boundsInRoot.right <= container2.boundsInRoot.right + 1f &&
+                        node.boundsInRoot.top >= container2.boundsInRoot.top - 1f &&
+                        node.boundsInRoot.bottom <= container2.boundsInRoot.bottom + 1f
+                }
+            assertEquals(true, chip2.config[SemanticsProperties.Focused])
+        }
+    }
+
+    @Test
+    fun removingEarlierInListItemPreservesRemainingItemsAndFocusEditsWithStableKeys() {
+        val viewModel = filterRowViewModel(customersTable, customersInListFilter)
+        withComposeScene(
+            width = 720,
+            height = 220,
+            content = {
+                SafeDbTheme(isDark = false) {
+                    val leaf = (viewModel.filters.children.single() as FilterNode.Leaf).spec
+                    Box(Modifier.fillMaxWidth()) {
+                        FilterRow(
+                            queryViewModel = viewModel,
+                            filter = leaf,
+                            path = listOf(0),
+                        )
+                    }
+                }
+            },
+        ) { scene ->
+            fun inputField(index: Int) =
+                scene.requireContaining("Filter value $index for full_name").let { container ->
+                    scene.allSemanticsNodes().first { node ->
+                        SemanticsActions.SetText in node.config &&
+                            node.boundsInRoot.left >= container.boundsInRoot.left - 1f &&
+                            node.boundsInRoot.right <= container.boundsInRoot.right + 1f &&
+                            node.boundsInRoot.top >= container.boundsInRoot.top - 1f &&
+                            node.boundsInRoot.bottom <= container.boundsInRoot.bottom + 1f
+                    }
+                }
+
+            // Remove the first value ("alice"), then edit the new first value ("bob") -> "bobby".
+            scene.click(scene.requireExact("Remove value 1 for full_name").boundsInRoot.center)
+            scene.settle()
+
+            val firstRemaining = inputField(1)
+            firstRemaining.config[SemanticsActions.RequestFocus].action!!.invoke()
+            scene.settle()
+            firstRemaining.config[SemanticsActions.SetText]
+                .action!!
+                .invoke(
+                    AnnotatedString("bobby"),
+                )
+            scene.settle()
+
+            val literals =
+                ((viewModel.filters.children.single() as FilterNode.Leaf).spec.value
+                        as FilterValue.ListValue)
+                    .literals
+                    .map { it.text }
+            assertEquals(listOf("bobby", "carol"), literals)
         }
     }
 }

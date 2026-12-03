@@ -33,6 +33,7 @@ import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
@@ -494,25 +495,25 @@ internal suspend fun withPackagedMcpClientIn(
         failure = error
     } finally {
         runCatching { withTimeout(PROCESS_CLEANUP_TIMEOUT_SECONDS.seconds) { client?.close() } }
-        runCatching { process?.outputStream?.close() }
-        process?.let { runningProcess ->
-            if (runningProcess.isAlive) {
-                runningProcess.destroy()
-                if (
-                    !runningProcess.waitFor(
-                        PROCESS_CLEANUP_TIMEOUT_SECONDS,
-                        TimeUnit.SECONDS,
-                    )
-                ) {
-                    runningProcess.destroyForcibly()
-                    runningProcess.waitFor(PROCESS_CLEANUP_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+        withContext(NonCancellable + Dispatchers.IO) {
+            runCatching { process?.outputStream?.close() }
+            process?.let { runningProcess ->
+                if (runningProcess.isAlive) {
+                    runningProcess.destroy()
+                    if (
+                        !runningProcess.waitFor(
+                            PROCESS_CLEANUP_TIMEOUT_SECONDS,
+                            TimeUnit.SECONDS,
+                        )
+                    ) {
+                        runningProcess.destroyForcibly()
+                        runningProcess.waitFor(PROCESS_CLEANUP_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                    }
                 }
+                runCatching { runningProcess.inputStream.close() }
+                runCatching { runningProcess.errorStream.close() }
             }
-            runCatching { runningProcess.inputStream.close() }
-            runCatching { runningProcess.errorStream.close() }
-        }
-        stderrThread?.let { draining ->
-            withContext(Dispatchers.IO) { draining.join(STDERR_DRAIN_TIMEOUT_MS) }
+            stderrThread?.join(STDERR_DRAIN_TIMEOUT_MS)
         }
     }
 

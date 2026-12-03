@@ -176,7 +176,11 @@ internal suspend fun executeMcpCommand(
         1
     }
 
-internal fun splitFlag(args: List<String>, index: Int): Pair<Pair<String, String>, Int> {
+internal fun splitFlag(
+    args: List<String>,
+    index: Int,
+    knownFlags: Set<String> = emptySet(),
+): Pair<Pair<String, String>, Int> {
     val arg = args[index]
     val equals = arg.indexOf('=')
     if (equals > 0) {
@@ -185,7 +189,11 @@ internal fun splitFlag(args: List<String>, index: Int): Pair<Pair<String, String
         if (value.isEmpty()) throw McpCliUsageException("Missing value for $flag")
         return (flag to value) to 1
     }
-    if (index + 1 >= args.size || args[index + 1].startsWith("-")) {
+    if (
+        index + 1 >= args.size ||
+            args[index + 1].isEmpty() ||
+            args[index + 1].substringBefore('=') in knownFlags
+    ) {
         throw McpCliUsageException("Missing value for $arg")
     }
     return (arg to args[index + 1]) to 2

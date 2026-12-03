@@ -125,7 +125,8 @@ class ConnectionFormState(val original: ConnectionDef? = null) {
             }
             applyTransportSecurity(parsed.transportSecurity)
             transportSettingsChanged = true
-            transportOverridden = false
+            transportOverridden =
+                isEditing || parsed.transportSecurityExplicit || oracleWalletLocation.isNotBlank()
             driverProperties.clear()
             driverProperties.addAll(
                 parsed.driverProperties.map {
@@ -231,7 +232,7 @@ class ConnectionFormState(val original: ConnectionDef? = null) {
     }
 
     private fun applyRecommendedTransport() {
-        applyTransportSecurity(transportPresetForLocation(inferLocation(host)))
+        transportMode = transportPresetForLocation(inferLocation(host)).mode
     }
 
     fun updateOracleWallet(value: String) {
@@ -329,10 +330,16 @@ class ConnectionFormState(val original: ConnectionDef? = null) {
         ) {
             return "Oracle TCPS requires a wallet location"
         }
-        driverPropertyError()?.let {
+        val def = buildDef()
+        def.validate().exceptionOrNull()?.message?.let {
             return it
         }
-        if (isEditing && credentialMaterialChanged() && !passwordChangeEnabled) {
+        if (
+            isEditing &&
+                original?.credentialFingerprint()?.let { it != def.credentialFingerprint() }
+                    ?: true &&
+                !passwordChangeEnabled
+        ) {
             return "Connection or driver parameter changes require the saved password to be changed or re-entered"
         }
         return null

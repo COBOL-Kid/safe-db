@@ -1,35 +1,83 @@
 package com.safedb.adapter
 
 import com.safedb.model.ConnectionDef
+import com.safedb.model.Dialect
+import com.safedb.model.TransportSecurityMode
+import java.security.cert.CertPathValidatorException
+import java.security.cert.CertificateException
 import java.sql.SQLException
+import java.util.Collections
+import java.util.IdentityHashMap
 import javax.net.ssl.SSLException
 
 class ConnectionFailedException(message: String, cause: Throwable? = null) :
     IllegalStateException(message, cause)
 
+internal fun collectThrowableChain(error: Throwable): List<Throwable> {
+    val seen = Collections.newSetFromMap(IdentityHashMap<Throwable, Boolean>())
+    val queue = ArrayDeque<Throwable>()
+    val chain = mutableListOf<Throwable>()
+    if (seen.add(error)) queue.addLast(error)
+    while (queue.isNotEmpty()) {
+        val current = queue.removeFirst()
+        chain += current
+        current.cause?.let { if (seen.add(it)) queue.addLast(it) }
+        if (current is SQLException) {
+            current.nextException?.let { if (seen.add(it)) queue.addLast(it) }
+        }
+    }
+    return chain
+}
+
 fun formatConnectionFailure(error: Throwable, def: ConnectionDef): String {
-    val chain = generateSequence(error) { it.cause }.toList()
+    val chain = collectThrowableChain(error)
     val texts = chain.mapNotNull { it.message }.joinToString("\n")
     return when {
         isAuthenticationFailure(chain, texts) -> "Authentication failed for user ${def.username}"
-        isTlsHandshakeFailure(chain, texts) ->
+        isTlsHandshakeFailure(def, chain, texts) ->
             "Could not connect to ${def.host}:${def.port} " +
                 "(TLS handshake failed; check the transport setting)"
         else -> "Could not connect to ${def.host}:${def.port}"
     }
 }
 
-private fun isTlsHandshakeFailure(chain: List<Throwable>, texts: String): Boolean {
-    val connectionFailure = chain.any {
-        it is SQLException && it.sqlState?.uppercase()?.startsWith("08") == true
+private fun isTlsHandshakeFailure(
+    def: ConnectionDef,
+    chain: List<Throwable>,
+    texts: String,
+): Boolean {
+    if (
+        chain.any {
+            it is SSLException || it is CertificateException || it is CertPathValidatorException
+        }
+    ) {
+        return true
     }
-    if (!connectionFailure) return false
-    if (chain.any { it is SSLException }) return true
+    val sqlErrors = chain.filterIsInstance<SQLException>()
+    when (def.dialect) {
+        Dialect.MySql -> if (sqlErrors.any { it.errorCode == 3159 }) return true
+        Dialect.Oracle -> if (sqlErrors.any { it.errorCode in ORACLE_TLS_ERROR_CODES }) return true
+        Dialect.Postgres,
+        Dialect.Mssql,
+        Dialect.Db2 -> Unit
+    }
     val lower = texts.lowercase()
-    return TLS_MESSAGE_FRAGMENTS.any { it in lower }
+    if (UNCONDITIONAL_TLS_MESSAGE_FRAGMENTS.any { it in lower }) return true
+    val has08SqlState = sqlErrors.any { it.sqlState?.uppercase()?.startsWith("08") == true }
+    if (!has08SqlState) return false
+    if (HANDSHAKE_08_MESSAGE_FRAGMENTS.any { it in lower }) return true
+    // JCC 12 with sslConnection=true against a plain-TCP DRDA listener (e.g. Db2 port 50000)
+    // stalls waiting for TLS ServerHello in Reply.fill() and throws 08001 / -4499 Read timed out.
+    return def.dialect == Dialect.Db2 &&
+        def.transportSecurity.mode != TransportSecurityMode.Disabled &&
+        sqlErrors.any { it.sqlState == "08001" && it.errorCode == -4499 } &&
+        "reply.fill()" in lower &&
+        "read timed out" in lower
 }
 
-private val TLS_MESSAGE_FRAGMENTS =
+private val ORACLE_TLS_ERROR_CODES = setOf(17957, 28759, 29024)
+
+private val UNCONDITIONAL_TLS_MESSAGE_FRAGMENTS =
     listOf(
         "does not support ssl",
         "ssl handshake",
@@ -38,6 +86,24 @@ private val TLS_MESSAGE_FRAGMENTS =
         "ssl encryption",
         "secure sockets layer",
         "unrecognized ssl",
+        "require_secure_transport",
+        "insecure transport",
+        "ora-17957",
+        "ora-28759",
+        "ora-29024",
+        "unable to initialize the key store",
+    )
+
+private val HANDSHAKE_08_MESSAGE_FRAGMENTS =
+    listOf(
+        "ssl root certificate",
+        "remote host terminated the handshake",
+        "closed connection during handshake",
+        "received fatal alert",
+        "handshake_failure",
+        "pkix path",
+        "unable to find valid certification path",
+        "no subject alternative",
     )
 
 private fun isAuthenticationFailure(chain: List<Throwable>, texts: String): Boolean {
@@ -124,7 +190,7 @@ internal fun isServerPlanTimeout(chain: List<Throwable>, texts: String): Boolean
 }
 
 fun isQueryExecutionTimeout(error: Throwable): Boolean {
-    val chain = generateSequence(error) { it.cause }.toList()
+    val chain = collectThrowableChain(error)
     if (
         chain.any { cause ->
             cause is QueryTimedOutException || cause is java.sql.SQLTimeoutException
