@@ -42,8 +42,10 @@ import kotlin.test.assertTrue
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
+import kotlinx.coroutines.withTimeout
 
 @OptIn(ExperimentalComposeUiApi::class, ExperimentalCoroutinesApi::class)
 class AppShellTransitionTest {
@@ -430,7 +432,11 @@ class AppShellTransitionTest {
             )
             viewModel.schema.load("c1", SchemaSelectionIntent("public", SchemaSelectionSource.User))
             viewModel.query.addTable(publicOrdersTable)
-            viewModel.query.run("c1")
+            assertTrue(viewModel.query.canRun)
+            val settled = CompletableDeferred<Boolean>()
+            viewModel.query.run("c1") { settled.complete(it) }
+            // run() returns after launching; results are assigned when the controller settles.
+            assertTrue(runBlocking { withTimeout(5_000) { settled.await() } })
             assertNotNull(viewModel.query.results)
 
             withComposeScene(
