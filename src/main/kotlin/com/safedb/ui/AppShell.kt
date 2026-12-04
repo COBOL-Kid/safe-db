@@ -213,11 +213,20 @@ internal fun AppShellContent(
                 AppRoute.Home ->
                     HomeScreen(
                         viewModel = viewModel,
+                        activeConnectionId = activeConnectionId,
+                        reachability = databaseReachability,
                         onNavigate = appState::navigate,
                         onNewConnection = appState::requestNewConnectionForm,
+                        onSelectConnection = { target, routeAfter ->
+                            selectConnection(target, routeAfter)
+                        },
                         onOpenSavedQuery = { savedQuery ->
                             restoreQuery(savedQuery.connectionId, savedQuery.spec)
                         },
+                        onOpenHistoryEntry = { entry ->
+                            restoreQuery(entry.connectionId, entry.spec)
+                        },
+                        onOpenSettings = appState::openSettings,
                         queryRestoreError = queryRestoreError,
                         onDismissQueryRestoreError = viewModel::dismissQueryRestoreError,
                     )

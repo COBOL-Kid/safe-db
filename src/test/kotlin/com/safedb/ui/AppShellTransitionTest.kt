@@ -255,7 +255,7 @@ class AppShellTransitionTest {
 
                 scene.click(scene.requireContaining("Primary DB · app1").boundsInRoot.center)
                 advance()
-                scene.click(scene.requireContaining("Analytics DB").boundsInRoot.center)
+                scene.click(scene.requireContaining("Analytics DB, app2").boundsInRoot.center)
                 advance()
                 scene.click(scene.requireExact("Select a schema").boundsInRoot.center)
                 advance()
@@ -280,7 +280,7 @@ class AppShellTransitionTest {
                 // connection.
                 scene.click(scene.requireContaining("Primary DB · app1").boundsInRoot.center)
                 advance()
-                scene.click(scene.requireContaining("Analytics DB").boundsInRoot.center)
+                scene.click(scene.requireContaining("Analytics DB, app2").boundsInRoot.center)
                 advance()
                 scene.click(scene.requireExact("Select a schema").boundsInRoot.center)
                 advance()
@@ -402,7 +402,7 @@ class AppShellTransitionTest {
             ) { scene ->
                 scene.click(scene.requireContaining("Primary DB · app1").boundsInRoot.center)
                 scene.settle()
-                scene.click(scene.requireContaining("Analytics DB").boundsInRoot.center)
+                scene.click(scene.requireContaining("Analytics DB, app2").boundsInRoot.center)
                 scene.settle()
                 scene.click(scene.requireExact("Select a schema").boundsInRoot.center)
                 scene.settle()

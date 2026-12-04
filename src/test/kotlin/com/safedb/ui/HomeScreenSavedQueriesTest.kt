@@ -2,13 +2,17 @@ package com.safedb.ui
 
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.ImageComposeScene
+import com.safedb.AppRoute
 import com.safedb.model.ConnectionDef
 import com.safedb.model.Dialect
+import com.safedb.model.HistoryEntry
+import com.safedb.model.QueryRiskGate
 import com.safedb.model.SavedQuery
+import com.safedb.model.Settings
 import com.safedb.service.FakeSafeDbServiceSupport
 import com.safedb.ui.theme.SafeDbTheme
 import com.safedb.viewmodel.AppViewModel
-import kotlin.math.abs
+import com.safedb.viewmodel.DatabaseReachability
 import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
@@ -38,7 +42,7 @@ class HomeScreenSavedQueriesTest {
         val harness = HomeScreenHarness()
         try {
             withHomeScreen(harness.viewModel) { scene ->
-                assertNotNull(scene.findExact("Saved Queries"))
+                assertNotNull(scene.findExact("SAVED QUERIES"))
                 assertNotNull(scene.findContaining("Pending orders"))
                 assertNotNull(scene.findContaining("Revenue last 30 days"))
                 assertNotNull(scene.findContaining("Local MySQL · 1 table"))
@@ -54,9 +58,10 @@ class HomeScreenSavedQueriesTest {
         val harness = HomeScreenHarness(queries = mutableListOf())
         try {
             withHomeScreen(harness.viewModel) { scene ->
-                assertNull(scene.findExact("Saved Queries"))
+                assertNull(scene.findExact("SAVED QUERIES"))
                 assertNull(scene.findExact("Delete saved query"))
-                assertNotNull(scene.findExact("Welcome to Safe-DB"))
+                assertNotNull(scene.findExact("Home"))
+                assertNotNull(scene.findExact("No queries yet"))
             }
         } finally {
             harness.viewModel.close()
@@ -145,11 +150,11 @@ class HomeScreenSavedQueriesTest {
     }
 
     @Test
-    fun savedQueriesSupportThreeLineTitlesAndEqualRowHeightsInTwoColumns() {
+    fun savedQueriesSupportThreeLineTitlesWithoutOverlap() {
         val longTitleOne =
             "Quarterly regional order volume breakdown across enterprise North America and EMEA accounts for annual compliance audit review"
         val longTitleThree =
-            "Year over year cohort retention and net revenue expansion summary across global enterprise customer segments for board reporting"
+            "Year over year cohort retention and net revenue expansion summary across global enterprise customer segments for annual board compliance reporting and executive forecasting"
         val harness =
             HomeScreenHarness(
                 queries =
@@ -160,27 +165,27 @@ class HomeScreenSavedQueriesTest {
                     ),
             )
         try {
-            withHomeScreen(harness.viewModel, width = 960, height = 900) { scene ->
-                val card1 = scene.requireByTag("saved-query-q1")
-                val card2 = scene.requireByTag("saved-query-q2")
-                val card3 = scene.requireByTag("saved-query-q3")
-                assertTrue(card1.isInsideWindow(960, 900))
-                assertTrue(card2.isInsideWindow(960, 900))
-                assertTrue(card3.isInsideWindow(960, 900))
+            withHomeScreen(harness.viewModel, width = 1000, height = 900) { scene ->
+                val row1 = scene.requireByTag("saved-query-q1")
+                val row2 = scene.requireByTag("saved-query-q2")
+                val row3 = scene.requireByTag("saved-query-q3")
+                assertTrue(row1.isInsideWindow(1000, 900))
+                assertTrue(row2.isInsideWindow(1000, 900))
+                assertTrue(row3.isInsideWindow(1000, 900))
                 assertEquals(3, scene.nodesLabeled("Delete saved query").size)
                 assertTrue(
-                    abs(card1.boundsInRoot.height - card2.boundsInRoot.height) <= 1f,
-                    "Row-1 cards should match height: ${card1.boundsInRoot} vs ${card2.boundsInRoot}",
+                    row1.boundsInRoot.bottom <= row2.boundsInRoot.top + 1f,
+                    "Row 1 overlapped row 2: ${row1.boundsInRoot} vs ${row2.boundsInRoot}",
                 )
                 assertTrue(
-                    card1.boundsInRoot.bottom <= card3.boundsInRoot.top - 11f,
-                    "Row 1 overlapped row 2: ${card1.boundsInRoot} vs ${card3.boundsInRoot}",
+                    row2.boundsInRoot.bottom <= row3.boundsInRoot.top + 1f,
+                    "Row 2 overlapped row 3: ${row2.boundsInRoot} vs ${row3.boundsInRoot}",
                 )
                 assertTrue(
-                    card3.boundsInRoot.height > 92f,
-                    "3-line title card should expand beyond 92dp: ${card3.boundsInRoot}",
+                    row3.boundsInRoot.height > row2.boundsInRoot.height + 16f,
+                    "Multi-line title row should expand taller than single-line row: ${row3.boundsInRoot} vs ${row2.boundsInRoot}",
                 )
-                scene.assertNoHorizontalOverflow(960)
+                scene.assertNoHorizontalOverflow(1000)
             }
         } finally {
             harness.viewModel.close()
@@ -188,7 +193,32 @@ class HomeScreenSavedQueriesTest {
     }
 
     @Test
-    fun savedQueriesStackInSingleColumnBelowBreakpoint() {
+    fun wideLayoutSplitsConnectionsLeftOfActivityWithoutOverflow() {
+        val harness = HomeScreenHarness()
+        try {
+            withHomeScreen(
+                harness.viewModel,
+                width = 1000,
+                height = 900,
+                activeConnectionId = "c1",
+            ) { scene ->
+                val connRow = scene.requireByTag("home-connection-c1")
+                val savedRow = scene.requireByTag("saved-query-q1")
+                assertTrue(
+                    connRow.boundsInRoot.right <= savedRow.boundsInRoot.left + 1f,
+                    "Connections pane should sit left of Activity pane: ${connRow.boundsInRoot} vs ${savedRow.boundsInRoot}",
+                )
+                assertTrue(connRow.isInsideWindow(1000, 900))
+                assertTrue(savedRow.isInsideWindow(1000, 900))
+                scene.assertNoHorizontalOverflow(1000)
+            }
+        } finally {
+            harness.viewModel.close()
+        }
+    }
+
+    @Test
+    fun narrowLayoutStacksConnectionsAboveActivityWithoutHorizontalOverflow() {
         val harness =
             HomeScreenHarness(
                 queries =
@@ -200,11 +230,13 @@ class HomeScreenSavedQueriesTest {
             )
         try {
             withHomeScreen(harness.viewModel, width = 600, height = 900) { scene ->
+                val connRow = scene.requireByTag("home-connection-c1")
                 val card1 = scene.requireByTag("saved-query-q1")
                 val card2 = scene.requireByTag("saved-query-q2")
                 val card3 = scene.requireByTag("saved-query-q3")
-                assertTrue(card1.boundsInRoot.bottom <= card2.boundsInRoot.top - 11f)
-                assertTrue(card2.boundsInRoot.bottom <= card3.boundsInRoot.top - 11f)
+                assertTrue(connRow.boundsInRoot.bottom <= card1.boundsInRoot.top + 1f)
+                assertTrue(card1.boundsInRoot.bottom <= card2.boundsInRoot.top + 1f)
+                assertTrue(card2.boundsInRoot.bottom <= card3.boundsInRoot.top + 1f)
                 assertTrue(card3.isInsideWindow(600, 900))
                 assertEquals(3, scene.nodesLabeled("Delete saved query").size)
                 scene.assertNoHorizontalOverflow(600)
@@ -231,6 +263,171 @@ class HomeScreenSavedQueriesTest {
             harness.viewModel.close()
         }
     }
+
+    @Test
+    fun guardrailStripReflectsActiveConnectionSettingsAndOpensSettings() {
+        val inactiveHarness = HomeScreenHarness()
+        try {
+            withHomeScreen(inactiveHarness.viewModel, activeConnectionId = null) { scene ->
+                val strip = scene.requireByTag("home-guardrail-strip")
+                assertNotNull(strip)
+                assertNotNull(scene.findExact("No active connection"))
+                assertNotNull(scene.findExact("Read-only"))
+                assertNotNull(scene.findExact("10s timeout"))
+                assertNotNull(scene.findExact("Standard"))
+            }
+        } finally {
+            inactiveHarness.viewModel.close()
+        }
+
+        val activeHarness =
+            HomeScreenHarness(
+                settings =
+                    Settings(
+                        queryTimeoutSeconds = 25,
+                        queryRiskGate = QueryRiskGate.Disabled,
+                    ),
+            )
+        var settingsOpened = 0
+        try {
+            withHomeScreen(
+                activeHarness.viewModel,
+                activeConnectionId = "c1",
+                reachability = DatabaseReachability.Connected,
+                onOpenSettings = { settingsOpened++ },
+            ) { scene ->
+                assertNotNull(scene.findExact("Local MySQL · Connected"))
+                assertNotNull(scene.findExact("25s timeout"))
+                assertNotNull(scene.findExact("Off"))
+
+                scene.click(scene.requireExact("Settings").boundsInRoot.center)
+                scene.settle()
+                assertEquals(1, settingsOpened)
+            }
+        } finally {
+            activeHarness.viewModel.close()
+        }
+    }
+
+    @Test
+    fun connectionsPaneShowsLaunchActionsOnlyOnActiveRow() {
+        val harness = HomeScreenHarness(connections = listOf(homeConnection, secondaryConnection))
+        val selections = mutableListOf<Pair<String, AppRoute?>>()
+        try {
+            withHomeScreen(
+                harness.viewModel,
+                activeConnectionId = null,
+                onSelectConnection = { conn, route -> selections += conn.id to route },
+            ) { scene ->
+                assertNotNull(
+                    scene.findExact("Select a connection to launch Builder, SQL, or Map."),
+                )
+                assertEquals(
+                    2,
+                    scene.allSemanticsNodes(useUnmergedTree = true).count {
+                        it.label() == "Select"
+                    },
+                )
+                assertTrue(scene.nodesLabeled("Builder").isEmpty())
+                assertTrue(scene.nodesLabeled("SQL").isEmpty())
+                assertTrue(scene.nodesLabeled("Map").isEmpty())
+
+                scene.click(scene.requireByTag("home-connection-c2").boundsInRoot.center)
+                scene.settle()
+                assertEquals(listOf<Pair<String, AppRoute?>>("c2" to null), selections)
+            }
+
+            selections.clear()
+            withHomeScreen(
+                harness.viewModel,
+                activeConnectionId = "c1",
+                reachability = DatabaseReachability.Connected,
+                onSelectConnection = { conn, route -> selections += conn.id to route },
+            ) { scene ->
+                assertNull(scene.findExact("Select a connection to launch Builder, SQL, or Map."))
+                assertNotNull(scene.findContaining("Active"))
+                assertEquals(
+                    1,
+                    scene.allSemanticsNodes(useUnmergedTree = true).count {
+                        it.label() == "Select"
+                    },
+                )
+                assertEquals(1, scene.nodesLabeled("Builder").size)
+                assertEquals(1, scene.nodesLabeled("SQL").size)
+                assertEquals(1, scene.nodesLabeled("Map").size)
+
+                scene.clickActionInTag("home-connection-c1", "SQL")
+                scene.settle()
+                assertEquals(listOf<Pair<String, AppRoute?>>("c1" to AppRoute.Sql), selections)
+            }
+        } finally {
+            harness.viewModel.close()
+        }
+    }
+
+    @Test
+    fun emptyConnectionsStateShowsNewConnectionCta() {
+        val harness = HomeScreenHarness(connections = emptyList(), queries = mutableListOf())
+        var newConnClicks = 0
+        try {
+            withHomeScreen(harness.viewModel, onNewConnection = { newConnClicks++ }) { scene ->
+                assertNotNull(scene.findExact("No databases connected"))
+                scene.click(
+                    scene.nodesLabeled("+ New Connection").last().boundsInRoot.center,
+                )
+                scene.settle()
+                assertEquals(1, newConnClicks)
+            }
+        } finally {
+            harness.viewModel.close()
+        }
+    }
+
+    @Test
+    fun recentRunsDisplaysCappedEntriesReopensAndNavigatesToHistory() {
+        val entries =
+            (1..10).map { i ->
+                HistoryEntry(
+                    id = "h$i",
+                    connectionId = "c1",
+                    connectionName = "Local MySQL",
+                    spec = sampleQuerySpec(),
+                    rowCount = if (i == 2) 0 else 80 + i,
+                    warnings = emptyList(),
+                    error = if (i == 2) "Join on non-indexed column rejected" else null,
+                    timestamp = (1_719_410_000L - i * 60L).toString(),
+                )
+            }
+        val harness = HomeScreenHarness(history = entries)
+        var reopened: HistoryEntry? = null
+        var navigatedTo: AppRoute? = null
+        try {
+            withHomeScreen(
+                harness.viewModel,
+                onOpenHistoryEntry = { reopened = it },
+                onNavigate = { navigatedTo = it },
+            ) { scene ->
+                assertNotNull(scene.findExact("RECENT RUNS"))
+                assertNotNull(scene.findByTag("home-history-h1"))
+                assertNotNull(scene.findByTag("home-history-h8"))
+                assertNull(scene.findByTag("home-history-h9"))
+                assertNull(scene.findByTag("home-history-h10"))
+                assertNotNull(scene.findContaining("81 rows"))
+                assertNotNull(scene.findContaining("failed"))
+                assertNotNull(scene.findContaining("orders · limit 100"))
+
+                scene.click(scene.requireByTag("home-history-h1").boundsInRoot.center)
+                scene.settle()
+                assertEquals("h1", reopened?.id)
+
+                scene.click(scene.requireExact("View all").boundsInRoot.center)
+                scene.settle()
+                assertEquals(AppRoute.History, navigatedTo)
+            }
+        } finally {
+            harness.viewModel.close()
+        }
+    }
 }
 
 private class HomeScreenHarness(
@@ -239,19 +436,29 @@ private class HomeScreenHarness(
             SavedQuery("q1", "Pending orders", "c1", sampleQuerySpec(), "1"),
             SavedQuery("q2", "Revenue last 30 days", "c1", sampleQuerySpec(), "2"),
         ),
+    connections: List<ConnectionDef> = listOf(homeConnection),
+    history: List<HistoryEntry> = emptyList(),
+    settings: Settings = Settings(),
 ) {
-    val service = HomeScreenService(queries)
+    val service = HomeScreenService(queries, connections, history, settings)
     val viewModel = AppViewModel(service, Dispatchers.Unconfined)
 }
 
-private class HomeScreenService(private val queries: MutableList<SavedQuery>) :
-    FakeSafeDbServiceSupport() {
+private class HomeScreenService(
+    private val queries: MutableList<SavedQuery>,
+    var connections: List<ConnectionDef>,
+    private val history: List<HistoryEntry>,
+    private val settings: Settings,
+) : FakeSafeDbServiceSupport() {
     val deletedIds = mutableListOf<String>()
-    var connections = listOf(homeConnection)
 
     override suspend fun listConnections() = connections
 
     override suspend fun listSavedQueries() = queries.toList()
+
+    override suspend fun listHistory() = history
+
+    override suspend fun getSettings() = settings
 
     override suspend fun deleteSavedQuery(id: String) {
         deletedIds += id
@@ -263,7 +470,14 @@ private fun withHomeScreen(
     viewModel: AppViewModel,
     width: Int = 1000,
     height: Int = 900,
+    activeConnectionId: String? = null,
+    reachability: DatabaseReachability = DatabaseReachability.Disconnected,
+    onNavigate: (AppRoute) -> Unit = {},
+    onNewConnection: () -> Unit = {},
+    onSelectConnection: (ConnectionDef, AppRoute?) -> Unit = { _, _ -> },
     onOpenSavedQuery: (SavedQuery) -> Unit = {},
+    onOpenHistoryEntry: (HistoryEntry) -> Unit = {},
+    onOpenSettings: () -> Unit = {},
     body: (ImageComposeScene) -> Unit,
 ) {
     withComposeScene(
@@ -273,9 +487,14 @@ private fun withHomeScreen(
             SafeDbTheme(isDark = false) {
                 HomeScreen(
                     viewModel = viewModel,
-                    onNavigate = {},
-                    onNewConnection = {},
+                    onNavigate = onNavigate,
+                    onNewConnection = onNewConnection,
                     onOpenSavedQuery = onOpenSavedQuery,
+                    activeConnectionId = activeConnectionId,
+                    reachability = reachability,
+                    onSelectConnection = onSelectConnection,
+                    onOpenHistoryEntry = onOpenHistoryEntry,
+                    onOpenSettings = onOpenSettings,
                 )
             }
         },
@@ -292,4 +511,15 @@ private val homeConnection =
         port = 3306,
         database = "safedb_test",
         username = "root",
+    )
+
+private val secondaryConnection =
+    ConnectionDef(
+        id = "c2",
+        name = "Production Replica",
+        dialect = Dialect.Postgres,
+        host = "replica.internal",
+        port = 5432,
+        database = "acme_prod",
+        username = "readonly",
     )

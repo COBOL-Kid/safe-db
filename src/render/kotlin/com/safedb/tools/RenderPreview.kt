@@ -850,7 +850,15 @@ fun main() {
     for (dark in listOf(false, true)) {
         val suffix = if (dark) "dark" else "light"
 
-        render("home-$suffix", dark) { _, _ -> }
+        render("home-$suffix", dark) { state, vm ->
+            state.setActiveConnection(
+                "c1",
+                SchemaSelectionIntent("public", SchemaSelectionSource.User),
+            )
+            vm.refreshDatabaseReachability(
+                vm.connections.connections.value.firstOrNull { it.id == "c1" },
+            )
+        }
 
         render("connections-$suffix", dark) { state, _ -> state.navigate(AppRoute.Connections) }
 
