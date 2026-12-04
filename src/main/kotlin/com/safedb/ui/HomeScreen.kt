@@ -1,7 +1,6 @@
 package com.safedb.ui
 
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.hoverable
@@ -54,7 +53,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.safedb.AppRoute
 import com.safedb.model.ConnectionDef
-import com.safedb.model.Dialect
 import com.safedb.model.HistoryEntry
 import com.safedb.model.QueryRiskGate
 import com.safedb.model.SavedQuery
@@ -74,6 +72,7 @@ import com.safedb.ui.theme.DataMono
 import com.safedb.ui.theme.SafeDbTheme
 import com.safedb.ui.theme.ScreenHeaderHorizontalPadding
 import com.safedb.ui.theme.TitleHeaderVerticalPadding
+import com.safedb.ui.util.dialectBadgeCode
 import com.safedb.ui.util.formatTime
 import com.safedb.ui.util.summarizeSpec
 import com.safedb.viewmodel.AppViewModel
@@ -188,6 +187,7 @@ fun HomeScreen(
 
                     ActivityPane(
                         connections = connections,
+                        hasActiveConnection = activeConnection != null,
                         savedQueries = savedQueries,
                         recentRuns = recentRuns,
                         hasMoreHistory = historyEntries.isNotEmpty(),
@@ -219,6 +219,7 @@ fun HomeScreen(
 
                     ActivityPane(
                         connections = connections,
+                        hasActiveConnection = activeConnection != null,
                         savedQueries = savedQueries,
                         recentRuns = recentRuns,
                         hasMoreHistory = historyEntries.isNotEmpty(),
@@ -275,7 +276,9 @@ private fun HomeHeaderBar(
                 modifier = Modifier.padding(top = 2.dp),
             )
         }
-        PrimaryButton(onClick = onNewConnection) { Text("+ New Connection") }
+        if (hasConnections) {
+            PrimaryButton(onClick = onNewConnection) { Text("+ New Connection") }
+        }
     }
     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 }
@@ -531,7 +534,7 @@ private fun ConnectionWorkbenchRow(
                     ) {
                         Box(contentAlignment = Alignment.Center) {
                             Text(
-                                dialectCode(connection.dialect),
+                                dialectBadgeCode(connection.dialect),
                                 style = MaterialTheme.typography.labelSmall,
                                 fontWeight = FontWeight.Bold,
                                 color = SafeDbTheme.colors.onAccentContainer,
@@ -540,23 +543,43 @@ private fun ConnectionWorkbenchRow(
                     }
 
                     Column(modifier = Modifier.weight(1f)) {
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalArrangement = Arrangement.spacedBy(4.dp),
-                            itemVerticalAlignment = Alignment.CenterVertically,
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.Top,
                         ) {
-                            Text(
-                                connection.name,
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            if (isSelected) {
-                                ActiveConnectionChip()
+                            FlowRow(
+                                modifier = Modifier.weight(1f),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                                itemVerticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    connection.name,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                if (isSelected) {
+                                    StatusChip("Active", StatusChipKind.ACCENT)
+                                }
+                                if (isDefault) {
+                                    StatusChip("Default", StatusChipKind.INFO)
+                                }
                             }
-                            if (isDefault) {
-                                StatusChip("Default", StatusChipKind.INFO)
+                            if (!isSelected) {
+                                Text(
+                                    "Select",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color =
+                                        if (hovered) {
+                                            MaterialTheme.colorScheme.onSurface
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurfaceVariant
+                                        },
+                                    modifier = Modifier.padding(top = 2.dp),
+                                )
                             }
                         }
 
@@ -568,20 +591,6 @@ private fun ConnectionWorkbenchRow(
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.padding(top = 2.dp),
-                        )
-                    }
-
-                    if (!isSelected) {
-                        Text(
-                            "Select",
-                            style = MaterialTheme.typography.labelMedium,
-                            color =
-                                if (hovered) {
-                                    MaterialTheme.colorScheme.onSurface
-                                } else {
-                                    MaterialTheme.colorScheme.onSurfaceVariant
-                                },
-                            modifier = Modifier.padding(top = 4.dp),
                         )
                     }
                 }
@@ -620,26 +629,9 @@ private fun ConnectionWorkbenchRow(
 }
 
 @Composable
-private fun ActiveConnectionChip() {
-    Surface(
-        shape = ChipShape,
-        color = SafeDbTheme.colors.accentContainer,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-    ) {
-        Text(
-            text = "Active",
-            color = SafeDbTheme.colors.onAccentContainer,
-            style = MaterialTheme.typography.labelSmall,
-            maxLines = 1,
-            softWrap = false,
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
-        )
-    }
-}
-
-@Composable
 private fun ActivityPane(
     connections: List<ConnectionDef>,
+    hasActiveConnection: Boolean,
     savedQueries: List<SavedQuery>,
     recentRuns: List<HistoryEntry>,
     hasMoreHistory: Boolean,
@@ -662,17 +654,20 @@ private fun ActivityPane(
                     textAlign = TextAlign.Center,
                 )
                 Text(
-                    if (connections.isNotEmpty()) {
-                        "Saved queries and recent query runs will appear here once you explore a database."
-                    } else {
-                        "Connect a database first, then build or write your first read-only query."
+                    when {
+                        hasActiveConnection ->
+                            "Saved queries and recent query runs will appear here once you explore a database."
+                        connections.isNotEmpty() ->
+                            "Select a connection on the left, then launch Builder or SQL to run your first query."
+                        else ->
+                            "Connect a database first, then build or write your first read-only query."
                     },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     textAlign = TextAlign.Center,
                     modifier = Modifier.padding(top = 4.dp),
                 )
-                if (connections.isNotEmpty()) {
+                if (hasActiveConnection) {
                     Spacer(Modifier.height(16.dp))
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -915,13 +910,4 @@ internal fun homeRiskGateLabel(gate: QueryRiskGate): String =
         QueryRiskGate.Standard -> "Standard"
         QueryRiskGate.Flexible -> "Flexible"
         QueryRiskGate.Disabled -> "Off"
-    }
-
-private fun dialectCode(dialect: Dialect): String =
-    when (dialect) {
-        Dialect.Postgres -> "PG"
-        Dialect.MySql -> "MY"
-        Dialect.Mssql -> "MS"
-        Dialect.Oracle -> "OR"
-        Dialect.Db2 -> "DB"
     }

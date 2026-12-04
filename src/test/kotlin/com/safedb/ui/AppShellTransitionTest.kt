@@ -257,6 +257,9 @@ class AppShellTransitionTest {
                 advance()
                 scene.click(scene.requireContaining("Analytics DB, app2").boundsInRoot.center)
                 advance()
+                assertNotNull(
+                    scene.findExact("Select a default schema to save this default location."),
+                )
                 scene.click(scene.requireExact("Select a schema").boundsInRoot.center)
                 advance()
                 scene.click(scene.requireExact("reporting").boundsInRoot.center)
@@ -282,6 +285,9 @@ class AppShellTransitionTest {
                 advance()
                 scene.click(scene.requireContaining("Analytics DB, app2").boundsInRoot.center)
                 advance()
+                assertNotNull(
+                    scene.findExact("Select a default schema to save this default location."),
+                )
                 scene.click(scene.requireExact("Select a schema").boundsInRoot.center)
                 advance()
                 scene.click(scene.requireExact("reporting").boundsInRoot.center)
@@ -290,6 +296,9 @@ class AppShellTransitionTest {
                 advance()
 
                 assertNull(scene.findExact("Switch connection?"))
+                assertNull(
+                    scene.findExact("Select a default schema to save this default location."),
+                )
                 assertEquals("c2", viewModel.settings.settings.value.defaultConnectionId)
                 assertEquals("reporting", viewModel.settings.settings.value.defaultSchema)
                 assertEquals("c2", appState.activeConnectionId.value)
@@ -410,6 +419,9 @@ class AppShellTransitionTest {
                 scene.settle()
 
                 assertNull(scene.findExact("Switch connection?"))
+                assertNull(
+                    scene.findExact("Select a default schema to save this default location."),
+                )
                 assertEquals("c2", viewModel.settings.settings.value.defaultConnectionId)
                 assertEquals("reporting", viewModel.settings.settings.value.defaultSchema)
                 assertEquals("c1", appState.activeConnectionId.value)

@@ -95,6 +95,13 @@ class ConnectionsScreenTest {
                     }
                 },
             ) { scene ->
+                // Parity with HomeScreen: uppercase dialect codes and Active chip.
+                val cardLabels = scene.allSemanticsNodes(useUnmergedTree = true).map { it.label() }
+                assertTrue("PG" in cardLabels)
+                assertTrue("MY" in cardLabels)
+                assertTrue("Active" in cardLabels)
+                assertTrue("Selected" !in cardLabels)
+
                 // Clicking card content invokes onSelectConnection.
                 scene.click(scene.requireContaining("Beta DB").boundsInRoot.center)
                 scene.settle()

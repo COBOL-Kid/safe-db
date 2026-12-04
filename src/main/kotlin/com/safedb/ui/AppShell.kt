@@ -199,6 +199,7 @@ internal fun AppShellContent(
             isDark = isDark,
             collapsed = sidebarCollapsed,
             reachability = databaseReachability,
+            hasActiveConnection = activeConnection != null,
             onCollapsedChange = onSidebarCollapsedChange,
             onNavigate = appState::navigate,
             onOpenSettings = appState::openSettings,

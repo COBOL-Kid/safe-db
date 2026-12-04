@@ -532,6 +532,7 @@ private fun renderConnectionsForm(
                 isDark = isDark,
                 collapsed = false,
                 reachability = DatabaseReachability.Disconnected,
+                hasActiveConnection = false,
                 onCollapsedChange = {},
                 onNavigate = {},
                 onOpenSettings = {},

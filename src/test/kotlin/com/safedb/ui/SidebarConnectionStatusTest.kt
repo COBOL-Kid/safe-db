@@ -60,11 +60,28 @@ class SidebarConnectionStatusTest {
             }
         }
     }
+
+    @Test
+    fun `idle status without active connection shows No connection in both sidebar modes`() {
+        listOf(true, false).forEach { collapsed ->
+            withSidebar(
+                collapsed = collapsed,
+                reachability = { DatabaseReachability.Disconnected },
+                hasActiveConnection = false,
+            ) { scene ->
+                scene.requireExact("No connection")
+                assertNull(scene.findExact("Not connected"))
+                scene.hoverStatus()
+                scene.assertNoStatusTooltip("No connection")
+            }
+        }
+    }
 }
 
 private fun withSidebar(
     collapsed: Boolean,
     reachability: () -> DatabaseReachability,
+    hasActiveConnection: Boolean = true,
     body: (ImageComposeScene) -> Unit,
 ) {
     withComposeScene(
@@ -77,6 +94,7 @@ private fun withSidebar(
                     isDark = false,
                     collapsed = collapsed,
                     reachability = reachability(),
+                    hasActiveConnection = hasActiveConnection,
                     onCollapsedChange = {},
                     onNavigate = {},
                     onOpenSettings = {},

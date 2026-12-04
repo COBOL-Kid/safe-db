@@ -516,6 +516,20 @@ fun SettingsPanel(
                                     }
                                 }
                             }
+                            if (
+                                candidateConnection != null &&
+                                    candidateConnectionId != settings.defaultConnectionId &&
+                                    !schemaLoading &&
+                                    schemaError == null &&
+                                    schemaOptions.isNotEmpty()
+                            ) {
+                                Text(
+                                    "Select a default schema to save this default location.",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(top = 6.dp),
+                                )
+                            }
                             schemaError?.let { error ->
                                 Text(
                                     error,

@@ -57,6 +57,7 @@ import com.safedb.ui.theme.LabelMicro
 import com.safedb.ui.theme.SafeDbTheme
 import com.safedb.ui.theme.ScreenHeaderHorizontalPadding
 import com.safedb.ui.theme.TitleHeaderVerticalPadding
+import com.safedb.ui.util.dialectBadgeCode
 import com.safedb.viewmodel.ConnectionsViewModel
 
 internal sealed interface ConnectionFormMode {
@@ -299,7 +300,7 @@ private fun ConnectionCard(
                     ) {
                         Box(contentAlignment = Alignment.Center) {
                             Text(
-                                connection.dialect.displayName().take(2),
+                                dialectBadgeCode(connection.dialect),
                                 style = MaterialTheme.typography.labelSmall,
                                 fontWeight = FontWeight.Bold,
                                 color = SafeDbTheme.colors.onAccentContainer,
@@ -326,7 +327,7 @@ private fun ConnectionCard(
                             if (isSelected || isDefault) {
                                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                     if (isSelected) {
-                                        StatusChip("Selected", StatusChipKind.NEUTRAL)
+                                        StatusChip("Active", StatusChipKind.ACCENT)
                                     }
                                     if (isDefault) {
                                         StatusChip("Default", StatusChipKind.INFO)

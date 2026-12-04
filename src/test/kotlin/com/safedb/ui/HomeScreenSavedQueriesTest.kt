@@ -109,10 +109,31 @@ class HomeScreenSavedQueriesTest {
         val harness = HomeScreenHarness(queries = mutableListOf())
         val navigated = mutableListOf<AppRoute>()
         try {
-            withHomeScreen(harness.viewModel, onNavigate = { navigated += it }) { scene ->
+            withHomeScreen(
+                harness.viewModel,
+                activeConnectionId = null,
+                onNavigate = { navigated += it },
+            ) { scene ->
                 assertNull(scene.findExact("SAVED QUERIES"))
                 assertNull(scene.findExact("Delete saved query"))
                 assertNotNull(scene.findExact("Home"))
+                assertNotNull(scene.findExact("No queries yet"))
+                assertNotNull(
+                    scene.findExact(
+                        "Select a connection on the left, then launch Builder or SQL to run your first query.",
+                    ),
+                )
+                assertNull(scene.findExact("Build a Query"))
+                assertNull(scene.findExact("SQL Editor"))
+            }
+
+            withHomeScreen(
+                harness.viewModel,
+                activeConnectionId = homeConnection.id,
+                onNavigate = { navigated += it },
+            ) { scene ->
+                assertNull(scene.findExact("SAVED QUERIES"))
+                assertNull(scene.findExact("Delete saved query"))
                 assertNotNull(scene.findExact("No queries yet"))
                 assertNotNull(
                     scene.findExact(
@@ -545,15 +566,10 @@ class HomeScreenSavedQueriesTest {
                 assertNull(scene.findExact("Build a Query"))
                 assertNull(scene.findExact("SQL Editor"))
 
-                scene.click(
-                    scene.nodesLabeled("+ New Connection").first().boundsInRoot.center,
-                )
+                assertEquals(1, scene.nodesLabeled("+ New Connection").size)
+                scene.click(scene.requireExact("+ New Connection").boundsInRoot.center)
                 scene.settle()
-                scene.click(
-                    scene.nodesLabeled("+ New Connection").last().boundsInRoot.center,
-                )
-                scene.settle()
-                assertEquals(2, newConnClicks)
+                assertEquals(1, newConnClicks)
             }
         } finally {
             harness.viewModel.close()
