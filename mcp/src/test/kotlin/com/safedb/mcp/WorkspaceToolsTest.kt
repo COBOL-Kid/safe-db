@@ -8,6 +8,7 @@ import com.safedb.model.HistoryEntry
 import com.safedb.model.QuerySpec
 import com.safedb.model.SavedQuery
 import com.safedb.model.Settings
+import com.safedb.query.DEFAULT_LIMIT
 import com.safedb.query.QueryError
 import com.safedb.query.QueryExecutionConfirmation
 import com.safedb.query.QueryRiskSeverity
@@ -160,6 +161,31 @@ class WorkspaceToolsTest {
                 "Blocked",
                 body.getValue("risk").jsonObject.getValue("state").jsonPrimitive.content,
             )
+        }
+    }
+
+    @Test
+    fun runSavedQueryNormalizesZeroLimitInSampleCappedWarning() = runBlocking {
+        val service = workspaceService()
+        service.savedQueries +=
+            savedQuery(
+                "q1",
+                "Zero Limit",
+                "c1",
+                spec = sampleMcpQuerySpec().copy(limit = 0, uncapped = false),
+            )
+        service.runQueryResult =
+            QueryRunResult(sampleExploreQueryResult().copy(truncated = true), allowedMcpRisk())
+        withTempMcpClient(service) { client ->
+            val receipt = client.callJson("run_saved_query", mapOf("query_id" to "q1"))
+            assertEquals("true", receipt.string("sample_capped"))
+            assertEquals("sql_limit", receipt.string("sample_cap_reason"))
+            val warnings = receipt.getValue("warnings").jsonArray.map { it.jsonPrimitive.content }
+            assertTrue(
+                warnings.any { "LIMIT $DEFAULT_LIMIT" in it },
+                "Expected LIMIT $DEFAULT_LIMIT warning, got $warnings",
+            )
+            assertTrue(warnings.none { "LIMIT 0" in it }, "Unexpected LIMIT 0 warning: $warnings")
         }
     }
 
