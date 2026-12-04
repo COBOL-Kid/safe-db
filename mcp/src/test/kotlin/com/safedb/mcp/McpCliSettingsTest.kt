@@ -177,6 +177,12 @@ class McpCliSettingsTest {
             ),
         )
         assertEquals(
+            McpCommand.SettingsDefaultConnection("c1", "reporting"),
+            parseMcpArgs(
+                arrayOf("settings", "default-connection", "c1", "--default-schema", " reporting "),
+            ),
+        )
+        assertEquals(
             McpCommand.SettingsDefaultConnection("c1", "-reporting"),
             parseMcpArgs(
                 arrayOf("settings", "default-connection", "c1", "--default-schema", "-reporting"),
@@ -384,5 +390,19 @@ class McpCliSettingsTest {
                 parseMcpArgs(args)
             }
         }
+
+        listOf(
+                arrayOf("settings", "default-connection", "c1", "--default-schema", "   "),
+                arrayOf("settings", "default-connection", "c1", "--default-schema=   "),
+            )
+            .forEach { args ->
+                val error =
+                    assertFailsWith<McpCliUsageException>(
+                        "Expected rejection for ${args.toList()}",
+                    ) {
+                        parseMcpArgs(args)
+                    }
+                assertEquals("Invalid --default-schema: cannot be blank", error.message)
+            }
     }
 }

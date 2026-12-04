@@ -9,6 +9,7 @@ import com.safedb.model.ResultColumn
 import com.safedb.model.Schema
 import com.safedb.model.Settings
 import com.safedb.model.byteBudgetTruncationWarning
+import com.safedb.query.DEFAULT_LIMIT
 import com.safedb.query.LARGE_LIMIT_WARNING
 import com.safedb.query.QueryConfirmationCondition
 import com.safedb.query.QueryConfirmationReasonCode
@@ -224,7 +225,8 @@ private fun sampleCappedWarning(spec: QuerySpec, resultWarnings: List<String>): 
         return "This sample stopped at the $MAX_RESULT_BYTES encoded-byte budget; paging does not get more table rows. " +
             "Add filters or select fewer columns. Raising LIMIT does not read past this budget."
     }
-    return "This sample is the full fetch (LIMIT ${spec.limit}); paging does not get more table rows. " +
+    val effectiveLimit = if (spec.limit == 0) DEFAULT_LIMIT else spec.limit
+    return "This sample is the full fetch (LIMIT $effectiveLimit); paging does not get more table rows. " +
         "Raise LIMIT or add filters."
 }
 

@@ -48,7 +48,13 @@ private fun parseDefaultConnection(args: Array<String>): McpCommand.SettingsDefa
         val (nameAndValue, consumed) = splitFlag(flags, index, DEFAULT_CONNECTION_KNOWN_FLAGS)
         val (flag, value) = nameAndValue
         when (flag) {
-            "--default-schema" -> defaultSchema = value
+            "--default-schema" -> {
+                val trimmed = value.trim()
+                if (trimmed.isEmpty()) {
+                    throw McpCliUsageException("Invalid --default-schema: cannot be blank")
+                }
+                defaultSchema = trimmed
+            }
             else -> throw McpCliUsageException()
         }
         index += consumed

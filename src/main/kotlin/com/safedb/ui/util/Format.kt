@@ -1,5 +1,6 @@
 package com.safedb.ui.util
 
+import com.safedb.model.Dialect
 import com.safedb.model.HistoryEntry
 import java.time.Instant
 import java.time.ZoneId
@@ -39,3 +40,12 @@ fun summarizeSpec(entry: HistoryEntry): String {
     }
     return parts.joinToString(" · ")
 }
+
+fun dialectBadgeCode(dialect: Dialect): String =
+    when (dialect) {
+        Dialect.Postgres -> "PG"
+        Dialect.MySql -> "MY"
+        Dialect.Mssql -> "MS"
+        Dialect.Oracle -> "OR"
+        Dialect.Db2 -> "DB"
+    }

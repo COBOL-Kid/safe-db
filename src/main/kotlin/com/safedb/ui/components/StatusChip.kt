@@ -14,6 +14,7 @@ import com.safedb.ui.theme.SafeDbTheme
 
 enum class StatusChipKind {
     NEUTRAL,
+    ACCENT,
     SUCCESS,
     WARNING,
     ERROR,
@@ -51,6 +52,7 @@ private fun chipColors(kind: StatusChipKind): Pair<Color, Color> {
     val s = MaterialTheme.colorScheme
     return when (kind) {
         StatusChipKind.NEUTRAL -> s.secondaryContainer to s.onSecondaryContainer
+        StatusChipKind.ACCENT -> c.accentContainer to c.onAccentContainer
         StatusChipKind.SUCCESS -> c.successContainer to c.onSuccessContainer
         StatusChipKind.WARNING -> c.warningContainer to c.onWarningContainer
         StatusChipKind.ERROR -> s.errorContainer to s.onErrorContainer

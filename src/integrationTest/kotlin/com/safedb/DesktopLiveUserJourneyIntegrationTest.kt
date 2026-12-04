@@ -22,6 +22,7 @@ import com.safedb.store.SettingsStore
 import com.safedb.testsupport.IntegrationAssumptions
 import com.safedb.testsupport.IntegrationFixtures
 import com.safedb.ui.ExploreWindowContent
+import com.safedb.ui.HomeScreen
 import com.safedb.ui.theme.SafeDbTheme
 import com.safedb.viewmodel.AppViewModel
 import com.safedb.viewmodel.DatabaseReachability
@@ -225,6 +226,7 @@ class DesktopLiveUserJourneyIntegrationTest {
                     awaitCondition("restarted reachability connected") {
                         restarted.databaseReachability.value == DatabaseReachability.Connected
                     }
+                    verifyRestartedHomeRender(restarted, connection)
                 } finally {
                     withContext(mainDispatcher) { restarted.close() }
                 }
@@ -524,6 +526,47 @@ class DesktopLiveUserJourneyIntegrationTest {
         val csvLines =
             withContext(Dispatchers.IO) { Files.readAllLines(csvExport) }.filter { it.isNotBlank() }
         assertTrue(csvLines.size >= 2, "Expected header + data rows in exported CSV")
+    }
+
+    private suspend fun verifyRestartedHomeRender(
+        viewModel: AppViewModel,
+        connection: ConnectionDef,
+    ) {
+        val labels =
+            withContext(mainDispatcher) {
+                val reachability = viewModel.databaseReachability.value
+                ImageComposeScene(width = 1120, height = 760, density = Density(1f)) {
+                        SafeDbTheme(isDark = false) {
+                            HomeScreen(
+                                viewModel = viewModel,
+                                onNavigate = {},
+                                onNewConnection = {},
+                                onOpenSavedQuery = {},
+                                activeConnectionId = connection.id,
+                                reachability = reachability,
+                            )
+                        }
+                    }
+                    .use { scene ->
+                        scene.render(0L).close()
+                        scene.render(50_000_000L).close()
+                        scene.semanticsOwners.flatMap { owner ->
+                            collectSemanticsLabels(owner.rootSemanticsNode)
+                        }
+                    }
+            }
+        assertTrue(
+            labels.any { it == "${connection.name} · Connected" },
+            "Expected connected status '${connection.name} · Connected' in Home semantics: $labels",
+        )
+        assertTrue(labels.any { it == "Cautious" }, "Expected Cautious risk gate in Home semantics")
+        assertTrue(
+            labels.any { it == "RECENT RUNS" },
+            "Expected RECENT RUNS section in Home semantics",
+        )
+        assertTrue(labels.any { it == "Builder" }, "Expected Builder action in Home semantics")
+        assertTrue(labels.any { it == "SQL" }, "Expected SQL action in Home semantics")
+        assertTrue(labels.any { it == "Map" }, "Expected Map action in Home semantics")
     }
 
     private suspend fun awaitCondition(

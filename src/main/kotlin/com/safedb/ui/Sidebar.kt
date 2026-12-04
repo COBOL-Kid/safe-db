@@ -79,6 +79,7 @@ internal fun Sidebar(
     isDark: Boolean,
     collapsed: Boolean,
     reachability: DatabaseReachability,
+    hasActiveConnection: Boolean = true,
     onCollapsedChange: (Boolean) -> Unit,
     onNavigate: (AppRoute) -> Unit,
     onOpenSettings: () -> Unit,
@@ -204,6 +205,7 @@ internal fun Sidebar(
                 collapsed = layoutCollapsed,
                 isDark = isDark,
                 reachability = reachability,
+                hasActiveConnection = hasActiveConnection,
                 statusVisible = revealStep >= SidebarRevealStatus,
                 settingsVisible = revealStep >= SidebarRevealSettings,
                 themeVisible = revealStep >= SidebarRevealTheme,
@@ -286,6 +288,7 @@ private fun SidebarUtilities(
     collapsed: Boolean,
     isDark: Boolean,
     reachability: DatabaseReachability,
+    hasActiveConnection: Boolean,
     statusVisible: Boolean,
     settingsVisible: Boolean,
     themeVisible: Boolean,
@@ -307,11 +310,15 @@ private fun SidebarUtilities(
                 Box(
                     modifier =
                         Modifier.size(32.dp).clip(ChipShape).testTag(SIDEBAR_STATUS_TAG).semantics {
-                            contentDescription = statusLabel(reachability)
+                            contentDescription = statusLabel(reachability, hasActiveConnection)
                         },
                     contentAlignment = Alignment.Center,
                 ) {
-                    SidebarStatusDot(reachability = reachability, dotSize = 8.dp)
+                    SidebarStatusDot(
+                        reachability = reachability,
+                        hasActiveConnection = hasActiveConnection,
+                        dotSize = 8.dp,
+                    )
                 }
             }
             SidebarFade(
@@ -351,13 +358,17 @@ private fun SidebarUtilities(
                                 .padding(start = 4.dp)
                                 .testTag(SIDEBAR_STATUS_TAG),
                     ) {
-                        SidebarStatusDot(reachability = reachability, dotSize = 7.dp)
+                        SidebarStatusDot(
+                            reachability = reachability,
+                            hasActiveConnection = hasActiveConnection,
+                            dotSize = 7.dp,
+                        )
                         // Single-line: during the width animation this slot can shrink to ~0
                         // wide, and wrapped text would grow tall enough to squeeze the last
                         // nav rows (Map/History icons visibly shift up).
                         Column {
                             Text(
-                                statusLabel(reachability),
+                                statusLabel(reachability, hasActiveConnection),
                                 style = MaterialTheme.typography.labelSmall,
                                 fontWeight = FontWeight.Medium,
                                 color = c.onNavigation,
@@ -425,24 +436,34 @@ internal const val SIDEBAR_LOGO_TAG = "sidebar-logo"
 internal const val SIDEBAR_STATUS_TAG = "sidebar-status"
 
 @Composable
-private fun SidebarStatusDot(reachability: DatabaseReachability, dotSize: Dp) {
+private fun SidebarStatusDot(
+    reachability: DatabaseReachability,
+    hasActiveConnection: Boolean,
+    dotSize: Dp,
+) {
     val dotColor =
-        when (reachability) {
-            DatabaseReachability.Connected -> SafeDbTheme.colors.success
-            DatabaseReachability.Checking -> SafeDbTheme.colors.warning
-            DatabaseReachability.Disconnected -> MaterialTheme.colorScheme.error
+        if (!hasActiveConnection) {
+            SafeDbTheme.colors.onNavigationMuted.copy(alpha = 0.55f)
+        } else {
+            when (reachability) {
+                DatabaseReachability.Connected -> SafeDbTheme.colors.success
+                DatabaseReachability.Checking -> SafeDbTheme.colors.warning
+                DatabaseReachability.Disconnected -> MaterialTheme.colorScheme.error
+            }
         }
     Box(
         modifier = Modifier.size(dotSize).clip(RoundedCornerShape(50)).background(dotColor),
     )
 }
 
-private fun statusLabel(reachability: DatabaseReachability): String =
-    when (reachability) {
+private fun statusLabel(reachability: DatabaseReachability, hasActiveConnection: Boolean): String {
+    if (!hasActiveConnection) return "No connection"
+    return when (reachability) {
         DatabaseReachability.Disconnected -> "Not connected"
         DatabaseReachability.Checking -> "Checking connection…"
         DatabaseReachability.Connected -> "Connected"
     }
+}
 
 @Composable
 private fun SidebarIconButton(

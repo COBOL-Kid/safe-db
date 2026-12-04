@@ -255,8 +255,11 @@ class AppShellTransitionTest {
 
                 scene.click(scene.requireContaining("Primary DB · app1").boundsInRoot.center)
                 advance()
-                scene.click(scene.requireContaining("Analytics DB").boundsInRoot.center)
+                scene.click(scene.requireContaining("Analytics DB, app2").boundsInRoot.center)
                 advance()
+                assertNotNull(
+                    scene.findExact("Select a default schema to save this default location."),
+                )
                 scene.click(scene.requireExact("Select a schema").boundsInRoot.center)
                 advance()
                 scene.click(scene.requireExact("reporting").boundsInRoot.center)
@@ -280,8 +283,11 @@ class AppShellTransitionTest {
                 // connection.
                 scene.click(scene.requireContaining("Primary DB · app1").boundsInRoot.center)
                 advance()
-                scene.click(scene.requireContaining("Analytics DB").boundsInRoot.center)
+                scene.click(scene.requireContaining("Analytics DB, app2").boundsInRoot.center)
                 advance()
+                assertNotNull(
+                    scene.findExact("Select a default schema to save this default location."),
+                )
                 scene.click(scene.requireExact("Select a schema").boundsInRoot.center)
                 advance()
                 scene.click(scene.requireExact("reporting").boundsInRoot.center)
@@ -290,6 +296,9 @@ class AppShellTransitionTest {
                 advance()
 
                 assertNull(scene.findExact("Switch connection?"))
+                assertNull(
+                    scene.findExact("Select a default schema to save this default location."),
+                )
                 assertEquals("c2", viewModel.settings.settings.value.defaultConnectionId)
                 assertEquals("reporting", viewModel.settings.settings.value.defaultSchema)
                 assertEquals("c2", appState.activeConnectionId.value)
@@ -402,7 +411,7 @@ class AppShellTransitionTest {
             ) { scene ->
                 scene.click(scene.requireContaining("Primary DB · app1").boundsInRoot.center)
                 scene.settle()
-                scene.click(scene.requireContaining("Analytics DB").boundsInRoot.center)
+                scene.click(scene.requireContaining("Analytics DB, app2").boundsInRoot.center)
                 scene.settle()
                 scene.click(scene.requireExact("Select a schema").boundsInRoot.center)
                 scene.settle()
@@ -410,6 +419,9 @@ class AppShellTransitionTest {
                 scene.settle()
 
                 assertNull(scene.findExact("Switch connection?"))
+                assertNull(
+                    scene.findExact("Select a default schema to save this default location."),
+                )
                 assertEquals("c2", viewModel.settings.settings.value.defaultConnectionId)
                 assertEquals("reporting", viewModel.settings.settings.value.defaultSchema)
                 assertEquals("c1", appState.activeConnectionId.value)
@@ -469,6 +481,20 @@ class AppShellTransitionTest {
                 scene.settle()
                 assertNull(scene.findContaining("no longer exists"))
 
+                // Home recent run failure also stays on Home and preserves c1 + query + results.
+                scene.click(scene.requireByTag("home-history-h-missing").boundsInRoot.center)
+                scene.settle()
+
+                assertEquals(AppRoute.Home, appState.route.value)
+                assertEquals("c1", appState.activeConnectionId.value)
+                assertEquals(1, viewModel.query.tableCount)
+                assertNotNull(viewModel.query.results)
+                assertNotNull(scene.findContaining("no longer exists"))
+
+                scene.click(scene.requireExact("Dismiss").boundsInRoot.center)
+                scene.settle()
+                assertNull(scene.findContaining("no longer exists"))
+
                 // History rerun failure stays on History and preserves c1 + results.
                 appState.navigate(AppRoute.History)
                 scene.settle()
@@ -488,6 +514,120 @@ class AppShellTransitionTest {
                 assertEquals("c2", appState.activeConnectionId.value)
                 assertNull(viewModel.queryRestoreError.value)
                 assertEquals("events", viewModel.query.spec.tables.single().name)
+            }
+        } finally {
+            viewModel.close()
+        }
+    }
+
+    @Test
+    fun `home workbench handles launch actions connection switch confirmation recent runs and shortcuts`() {
+        val service = ShellTestService()
+        val viewModel = AppViewModel(service, Dispatchers.Unconfined)
+        val appState = AppState()
+        try {
+            appState.setActiveConnection(
+                "c1",
+                SchemaSelectionIntent("public", SchemaSelectionSource.User),
+            )
+            viewModel.schema.load("c1", SchemaSelectionIntent("public", SchemaSelectionSource.User))
+            viewModel.query.addTable(publicOrdersTable)
+
+            withComposeScene(
+                width = 1080,
+                height = 760,
+                content = {
+                    SafeDbTheme(isDark = false) {
+                        AppShellContent(
+                            appState = appState,
+                            viewModel = viewModel,
+                            sqlParseResult = null,
+                            sidebarCollapsed = false,
+                            onSidebarCollapsedChange = {},
+                        )
+                    }
+                },
+            ) { scene ->
+                scene.settle()
+                assertNotNull(scene.findExact("Primary DB · Connected"))
+
+                scene.clickActionInTag("home-connection-c1", "Builder")
+                scene.settle()
+                assertEquals(AppRoute.Builder, appState.route.value)
+                assertEquals("c1", appState.activeConnectionId.value)
+                assertEquals(1, viewModel.query.tableCount)
+
+                appState.navigate(AppRoute.Home)
+                scene.settle()
+                scene.clickActionInTag("home-connection-c1", "SQL")
+                scene.settle()
+                assertEquals(AppRoute.Sql, appState.route.value)
+                assertEquals("c1", appState.activeConnectionId.value)
+                assertEquals(1, viewModel.query.tableCount)
+
+                appState.navigate(AppRoute.Home)
+                scene.settle()
+                scene.clickActionInTag("home-connection-c1", "Map")
+                scene.settle()
+                assertEquals(AppRoute.Map, appState.route.value)
+                assertEquals("c1", appState.activeConnectionId.value)
+                assertEquals(1, viewModel.query.tableCount)
+
+                // Selecting a different connection on Home with a draft prompts before clearing.
+                appState.navigate(AppRoute.Home)
+                scene.settle()
+                scene.click(scene.requireByTag("home-connection-c2").boundsInRoot.center)
+                scene.settle()
+                assertNotNull(scene.findExact("Switch connection?"))
+
+                scene.click(scene.requireExact("Cancel").boundsInRoot.center)
+                scene.settle()
+                assertNull(scene.findExact("Switch connection?"))
+                assertEquals(AppRoute.Home, appState.route.value)
+                assertEquals("c1", appState.activeConnectionId.value)
+                assertEquals(1, viewModel.query.tableCount)
+
+                scene.click(scene.requireByTag("home-connection-c2").boundsInRoot.center)
+                scene.settle()
+                scene.click(scene.requireExact("Switch and clear").boundsInRoot.center)
+                scene.settle()
+                assertNull(scene.findExact("Switch connection?"))
+                assertEquals(AppRoute.Home, appState.route.value)
+                assertEquals("c2", appState.activeConnectionId.value)
+                assertEquals(0, viewModel.query.tableCount)
+
+                // Switching back without a draft is immediate, and recent run opens Builder.
+                scene.click(scene.requireByTag("home-connection-c1").boundsInRoot.center)
+                scene.settle()
+                assertEquals("c1", appState.activeConnectionId.value)
+
+                scene.click(scene.requireByTag("home-history-h-ok").boundsInRoot.center)
+                scene.settle()
+                assertEquals(AppRoute.Builder, appState.route.value)
+                assertEquals("c2", appState.activeConnectionId.value)
+                assertEquals("events", viewModel.query.spec.tables.single().name)
+
+                // Guardrail Settings link, Manage link, and + New Connection header CTA.
+                appState.navigate(AppRoute.Home)
+                scene.settle()
+                scene.click(scene.requireExact("Settings").boundsInRoot.center)
+                scene.settle()
+                assertTrue(appState.settingsOpen.value)
+                appState.closeSettings()
+                scene.settle()
+
+                scene.click(scene.requireExact("Manage").boundsInRoot.center)
+                scene.settle()
+                assertEquals(AppRoute.Connections, appState.route.value)
+                assertNull(appState.connectionFormRequest.value)
+
+                appState.navigate(AppRoute.Home)
+                scene.settle()
+                scene.click(scene.requireExact("+ New Connection").boundsInRoot.center)
+                scene.settle()
+                scene.settle()
+                assertEquals(AppRoute.Connections, appState.route.value)
+                assertNotNull(scene.findExact("New Connection"))
             }
         } finally {
             viewModel.close()
