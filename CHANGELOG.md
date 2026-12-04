@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.2.0
+
+Desktop app, MCP server (`safe-db-mcp` / `@safe-db/mcp`), and shared query engine. Version is `1.2.0` in `build.gradle.kts`; the MCP fat JAR is `safe-db-mcp-1.2.0-all.jar`; npm packages are stamped 1.2.0 at assemble time.
+
+- Redesigned the desktop Home screen into a split workbench with a guardrail status strip (active connection reachability, read-only status, query timeout, active risk gate, and quick link to Settings), a Connections pane with inline selection and `Builder` / `SQL` / `Map` launch actions, and an Activity pane with Saved Queries and Recent Runs (click-to-restore into Builder and a `View all` link to History), stacking cleanly on narrower viewports.
+- Unified connection badges and idle status across desktop screens: both Home and Connections now use standardized two-letter dialect codes (`PG`, `MY`, `MS`, `OR`, `DB`) and an accented `Active` status chip (replacing `Selected`); the sidebar shows a muted `No connection` status instead of `Not connected` when no connection is active; Settings explains that a default schema must be selected to save a newly chosen default connection.
+- MCP server and CLI: trimmed `--default-schema` in `safe-db-mcp settings default-connection` and rejected explicit blank values; normalized `limit = 0` to `DEFAULT_LIMIT` in `sample_capped` warnings for saved queries; aligned `docs/mcp.md` `run_saved_query` blocked/system schema error documentation with actual `validation` errors.
+- Test stability: waited for async query runs to settle in `AppShellTransitionTest` and drove `ImageComposeScene` tests on the AWT event thread ([#132](https://github.com/COBOL-Kid/safe-db/pull/132), [#133](https://github.com/COBOL-Kid/safe-db/pull/133)).
+
 ## 1.1.7
 
 Desktop app, MCP server (`safe-db-mcp` / `@safe-db/mcp`), and shared query engine. Version is `1.1.7` in `build.gradle.kts`; the MCP fat JAR is `safe-db-mcp-1.1.7-all.jar`; npm packages are stamped 1.1.7 at assemble time.
