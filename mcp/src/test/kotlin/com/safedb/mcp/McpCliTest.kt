@@ -233,15 +233,20 @@ class McpCliTest {
     @Test
     fun interactiveEofCancelsWithoutSaving() = runBlocking {
         val service = RecordingSafeDbService()
-        val io = BufferCliIo()
-        assertEquals(1, executeMcpCommand(parseMcpArgs(arrayOf("setup")), service, io, tty = true))
+        val io = ScriptedCliIo { eofAt("Choice [1]: ") }
+        assertEquals(
+            130,
+            executeMcpCommand(parseMcpArgs(arrayOf("setup")), service, io, tty = true),
+        )
+        io.assertExhausted()
         assertTrue(service.connections.isEmpty())
         assertEquals(null, service.tested)
-        assertEquals("safe-db-mcp: canceled\n", io.stderr.toString())
+        assertTrue(io.stdout.toString().endsWith("\n"))
+        assertEquals("Setup canceled; nothing was saved.\n", io.stderr.toString())
         assertFalse(io.stdout.toString().contains("Password", ignoreCase = true))
         assertFalse(io.stderr.toString().contains("Password", ignoreCase = true))
 
-        val passwordIo = BufferCliIo()
+        val passwordIo = ScriptedCliIo { secretEofAt("Password (input hidden): ") }
         val passwordService = RecordingSafeDbService()
         val command =
             parseMcpArgs(
@@ -263,16 +268,18 @@ class McpCliTest {
                     "disabled",
                 ),
             )
-        assertEquals(1, executeMcpCommand(command, passwordService, passwordIo, tty = true))
+        assertEquals(130, executeMcpCommand(command, passwordService, passwordIo, tty = true))
+        passwordIo.assertExhausted()
         assertTrue(passwordService.connections.isEmpty())
         assertEquals(null, passwordService.tested)
-        assertEquals("safe-db-mcp: canceled\n", passwordIo.stderr.toString())
+        assertTrue(passwordIo.stdout.toString().endsWith("\n"))
+        assertEquals("Setup canceled; nothing was saved.\n", passwordIo.stderr.toString())
     }
 
     @Test
     fun interactiveAddWithFlagsTestsThenSavesWithoutLeakingPassword() = runBlocking {
         val service = RecordingSafeDbService()
-        val io = BufferCliIo(passwords = ArrayDeque(listOf("tty-secret")))
+        val io = ScriptedCliIo { secret("Password (input hidden): ", "tty-secret") }
         val command =
             parseMcpArgs(
                 arrayOf(
@@ -295,6 +302,7 @@ class McpCliTest {
             )
 
         assertEquals(0, executeMcpCommand(command, service, io, tty = true))
+        io.assertExhausted()
         assertEquals(1, service.connections.size)
         val def = service.connections.single()
         assertEquals("Interactive mysql", def.name)
@@ -646,30 +654,25 @@ class McpCliTest {
 
         // Interactive TTY setup: entry mode default, blank retry before valid dialect, default
         // remote transport, empty name -> database, confirm review
-        val ttyIo =
-            BufferCliIo(
-                lines =
-                    ArrayDeque(
-                        listOf(
-                            "",
-                            "   ",
-                            "mssql",
-                            "db.example.com",
-                            "1433",
-                            "warehouse",
-                            "etl",
-                            "",
-                            "",
-                            "",
-                        ),
-                    ),
-                passwords = ArrayDeque(listOf("tty-secret")),
-            )
+        val ttyIo = ScriptedCliIo {
+            "Choice [1]: " answers ""
+            "Dialect [1-5 or name]: " answers "   "
+            "Dialect [1-5 or name]: " answers "mssql"
+            "Host [localhost]: " answers "db.example.com"
+            "Port [1433]: " answers "1433"
+            "Database: " answers "warehouse"
+            "Username: " answers "etl"
+            "Name [warehouse]: " answers ""
+            "Transport [" answers ""
+            secret("Password (input hidden): ", "tty-secret")
+            "Test and save?" answers ""
+        }
         val ttyService = RecordingSafeDbService()
         assertEquals(
             0,
             executeMcpCommand(parseMcpArgs(arrayOf("setup")), ttyService, ttyIo, tty = true),
         )
+        ttyIo.assertExhausted()
         val saved = ttyService.connections.single()
         assertEquals(Dialect.Mssql, saved.dialect)
         assertEquals("db.example.com", saved.host)
@@ -682,25 +685,19 @@ class McpCliTest {
         assertFalse(ttyIo.stdout.toString().contains("tty-secret"))
 
         // Invalid interactive port re-prompts inline instead of aborting
-        val badPortIo =
-            BufferCliIo(
-                lines =
-                    ArrayDeque(
-                        listOf(
-                            "",
-                            "postgres",
-                            "localhost",
-                            "not-a-port",
-                            "5432",
-                            "app",
-                            "readonly",
-                            "",
-                            "",
-                            "",
-                        ),
-                    ),
-                passwords = ArrayDeque(listOf("reprompt-secret")),
-            )
+        val badPortIo = ScriptedCliIo {
+            "Choice [1]: " answers ""
+            "Dialect [1-5 or name]: " answers "postgres"
+            "Host [localhost]: " answers "localhost"
+            "Port [5432]: " answers "not-a-port"
+            "Port [5432]: " answers "5432"
+            "Database: " answers "app"
+            "Username: " answers "readonly"
+            "Name [app]: " answers ""
+            "Transport [" answers ""
+            secret("Password (input hidden): ", "reprompt-secret")
+            "Test and save?" answers ""
+        }
         val badPortService = RecordingSafeDbService()
         assertEquals(
             0,
@@ -711,6 +708,7 @@ class McpCliTest {
                 tty = true,
             ),
         )
+        badPortIo.assertExhausted()
         assertTrue(
             badPortIo.stdout.toString().contains("Port must be a whole number from 1 to 65535."),
         )
@@ -757,9 +755,12 @@ class McpCliTest {
             assertTrue(failingIo.prompts.isEmpty())
             assertTrue(failingIo.stderr.toString().contains("connection refused"))
 
-            // Oracle with secure transport and no --oracle-wallet still enters interactive setup
+            // Oracle with secure transport and no --oracle-wallet prompts wallet and reviews
             val oracleService = RecordingSafeDbService()
-            val oracleIo = BufferCliIo(lines = ArrayDeque(listOf("", "", "/wallets/ora", "y")))
+            val oracleIo = ScriptedCliIo {
+                "Oracle wallet: " answers "/wallets/ora"
+                "Test and save?" answers "y"
+            }
             val oracleCommand =
                 parseMcpArgs(
                     arrayOf(
@@ -779,6 +780,7 @@ class McpCliTest {
                     ),
                 )
             assertEquals(0, executeMcpCommand(oracleCommand, oracleService, oracleIo, tty = true))
+            oracleIo.assertExhausted()
             assertEquals(
                 "/wallets/ora",
                 oracleService.connections.single().transportSecurity.oracleWalletLocation,
@@ -799,5 +801,111 @@ class McpCliTest {
         assertEquals("", io.stdout.toString())
         assertTrue(io.stderr.toString().contains("must be absolute"))
         assertTrue(service.connections.isEmpty())
+    }
+
+    @Test
+    fun flagAliasesAndTransportNormalizationWorkNonInteractively() = runBlocking {
+        withTempDir { directory ->
+            val passwordFile = writeOwnerOnlyPasswordFile(directory, "alias-secret")
+
+            val pgService = RecordingSafeDbService()
+            val pgCmd =
+                parseMcpArgs(
+                    arrayOf(
+                        "setup",
+                        "--dialect",
+                        "pg",
+                        "--host",
+                        "db.example.com",
+                        "--database",
+                        "app",
+                        "--username",
+                        "readonly",
+                        "--transport",
+                        "require",
+                        "--password-file",
+                        passwordFile.toString(),
+                    ),
+                )
+            assertEquals(0, executeMcpCommand(pgCmd, pgService, BufferCliIo(), tty = false))
+            assertEquals(Dialect.Postgres, pgService.connections.single().dialect)
+            assertEquals(
+                TransportSecurityMode.EncryptOnly,
+                pgService.connections.single().transportSecurity.mode,
+            )
+
+            val mssqlService = RecordingSafeDbService()
+            val mssqlCmd =
+                parseMcpArgs(
+                    arrayOf(
+                        "setup",
+                        "--dialect",
+                        "sqlserver",
+                        "--database",
+                        "app",
+                        "--username",
+                        "sa",
+                        "--transport",
+                        "verify_ca",
+                        "--password-file",
+                        passwordFile.toString(),
+                    ),
+                )
+            assertEquals(0, executeMcpCommand(mssqlCmd, mssqlService, BufferCliIo(), tty = false))
+            assertEquals(Dialect.Mssql, mssqlService.connections.single().dialect)
+            assertEquals(
+                TransportSecurityMode.VerifyIdentity,
+                mssqlService.connections.single().transportSecurity.mode,
+            )
+
+            val oracleService = RecordingSafeDbService()
+            val oracleCmd =
+                parseMcpArgs(
+                    arrayOf(
+                        "setup",
+                        "--dialect",
+                        "oracledb",
+                        "--database",
+                        "FREEPDB1",
+                        "--username",
+                        "scott",
+                        "--transport",
+                        "encrypt-only",
+                        "--oracle-wallet",
+                        "/w",
+                        "--password-file",
+                        passwordFile.toString(),
+                    ),
+                )
+            assertEquals(0, executeMcpCommand(oracleCmd, oracleService, BufferCliIo(), tty = false))
+            assertEquals(Dialect.Oracle, oracleService.connections.single().dialect)
+            assertEquals(
+                TransportSecurityMode.VerifyCa,
+                oracleService.connections.single().transportSecurity.mode,
+            )
+
+            val badHostIo = BufferCliIo()
+            val badHostCmd =
+                parseMcpArgs(
+                    arrayOf(
+                        "setup",
+                        "--dialect",
+                        "postgres",
+                        "--host",
+                        "bad host",
+                        "--database",
+                        "app",
+                        "--username",
+                        "readonly",
+                        "--password-file",
+                        passwordFile.toString(),
+                    ),
+                )
+            assertEquals(
+                2,
+                executeMcpCommand(badHostCmd, RecordingSafeDbService(), badHostIo, tty = false),
+            )
+            assertTrue(badHostIo.stderr.toString().contains("Invalid --host"))
+        }
     }
 }

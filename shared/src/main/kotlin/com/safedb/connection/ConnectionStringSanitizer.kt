@@ -21,7 +21,7 @@ private fun scrubBestEffortOracleAuth(raw: String): String {
     val prefix = ORACLE_THIN_PREFIX_REGEX.find(raw)?.value.orEmpty()
     val rest = raw.substring(prefix.length)
     if (rest.startsWith("@")) return raw
-    val atIndex = findBestEffortOracleAuthSeparator(rest, hasOraclePrefix = prefix.isNotEmpty())
+    val atIndex = findOracleAuthSeparator(rest, hasOraclePrefix = prefix.isNotEmpty())
     if (atIndex <= 0) return raw
     val auth = rest.substring(0, atIndex)
     if (prefix.isEmpty() && auth.any { it == ';' || it == '=' || it.isWhitespace() }) return raw
@@ -30,7 +30,7 @@ private fun scrubBestEffortOracleAuth(raw: String): String {
     return prefix + auth.substring(0, slashIndex) + rest.substring(atIndex)
 }
 
-private fun findBestEffortOracleAuthSeparator(rest: String, hasOraclePrefix: Boolean): Int {
+internal fun findOracleAuthSeparator(rest: String, hasOraclePrefix: Boolean = true): Int {
     if (hasOraclePrefix) {
         // Prefer the last explicit connect marker (`@//`, `@tcps:`, `@(`) so `?`/`#`/`@` inside
         // passwords cannot truncate the credential segment early.
@@ -134,6 +134,3 @@ private fun sanitizeSensitiveQueryProperties(raw: String): String {
         safeQuery.takeIf(String::isNotEmpty)?.let { "?$it" }.orEmpty() +
         fragment
 }
-
-internal fun findOracleAuthSeparator(rest: String, hasOraclePrefix: Boolean = true): Int =
-    findBestEffortOracleAuthSeparator(rest, hasOraclePrefix)

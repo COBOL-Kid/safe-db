@@ -282,6 +282,34 @@ class TypesTest {
             sampleConnection().copy(host = "[::1]").credentialFingerprint(),
         )
     }
+
+    @Test
+    fun validateConnectionHostAndDatabaseCoverDialectRules() {
+        assertTrue(validateConnectionHost(null, "db.example.com").isSuccess)
+        assertEquals(
+            "Host cannot contain whitespace",
+            validateConnectionHost(null, "bad host").exceptionOrNull()?.message,
+        )
+        assertEquals(
+            "Host contains invalid characters",
+            validateConnectionHost(Dialect.Oracle, "host\u00e9.example.com")
+                .exceptionOrNull()
+                ?.message,
+        )
+
+        assertTrue(validateConnectionDatabase(null, "app:1").isSuccess)
+        assertTrue(validateConnectionDatabase(Dialect.Postgres, "app:1").isSuccess)
+        assertTrue(
+            validateConnectionDatabase(Dialect.Db2, "app:1")
+                .exceptionOrNull()
+                ?.message
+                ?.contains("':'") == true,
+        )
+        assertEquals(
+            "Database contains invalid characters",
+            validateConnectionDatabase(Dialect.Oracle, "app\u00e9").exceptionOrNull()?.message,
+        )
+    }
 }
 
 private fun sampleConnection() =

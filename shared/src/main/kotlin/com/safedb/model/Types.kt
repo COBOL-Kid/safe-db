@@ -250,6 +250,70 @@ internal fun isValidIpv6HostLiteral(host: String): Boolean {
         }
 }
 
+fun validateConnectionHost(dialect: Dialect?, host: String): Result<Unit> {
+    if (host.trim().isEmpty()) {
+        return Result.failure(IllegalArgumentException("Host is required"))
+    }
+    if (host.any(Char::isISOControl)) {
+        return Result.failure(
+            IllegalArgumentException("Host cannot contain control characters"),
+        )
+    }
+    if (host.any(Char::isWhitespace)) {
+        return Result.failure(IllegalArgumentException("Host cannot contain whitespace"))
+    }
+    if (host.any { it in INVALID_HOST_CHARS }) {
+        return Result.failure(
+            IllegalArgumentException(
+                "Host cannot contain ';', '/', '?', '#', '@', '=', '&', ',', '\\', '{', or '}'",
+            ),
+        )
+    }
+    if ((':' in host || '[' in host || ']' in host) && !isValidIpv6HostLiteral(host)) {
+        return Result.failure(IllegalArgumentException("Host contains invalid characters"))
+    }
+    if (
+        dialect == Dialect.Oracle &&
+            !isValidIpv6HostLiteral(host) &&
+            host.any { !isAsciiConnectChar(it) }
+    ) {
+        return Result.failure(IllegalArgumentException("Host contains invalid characters"))
+    }
+    return Result.success(Unit)
+}
+
+fun validateConnectionDatabase(dialect: Dialect?, database: String): Result<Unit> {
+    if (database.trim().isEmpty()) {
+        return Result.failure(IllegalArgumentException("Database is required"))
+    }
+    if (database.any(Char::isISOControl)) {
+        return Result.failure(
+            IllegalArgumentException("Database cannot contain control characters"),
+        )
+    }
+    if (database.any { it in INVALID_DATABASE_CHARS }) {
+        return Result.failure(
+            IllegalArgumentException(
+                "Database cannot contain ';', '/', '?', '#', '@', '=', '&', '\\', '{', or '}'",
+            ),
+        )
+    }
+    // ':' stays legal in the host so IPv6 literals such as "::1" still validate;
+    // jdbcAuthority brackets those hosts. On Db2 ':' in database starts extra JDBC URL
+    // properties.
+    if (dialect == Dialect.Db2 && ':' in database) {
+        return Result.failure(
+            IllegalArgumentException(
+                "Database cannot contain ':', ';', '/', '?', '#', '@', '=', '&', '\\', '{', or '}'",
+            ),
+        )
+    }
+    if (dialect == Dialect.Oracle && database.any { !isAsciiConnectChar(it) }) {
+        return Result.failure(IllegalArgumentException("Database contains invalid characters"))
+    }
+    return Result.success(Unit)
+}
+
 @Serializable
 data class ConnectionDef(
     val version: Int = CURRENT_CONNECTION_VERSION,
@@ -313,57 +377,11 @@ data class ConnectionDef(
         }
         if (id.trim().isEmpty())
             return Result.failure(IllegalArgumentException("Connection id is required"))
-        if (host.trim().isEmpty())
-            return Result.failure(IllegalArgumentException("Host is required"))
-        if (host.any(Char::isISOControl))
-            return Result.failure(
-                IllegalArgumentException("Host cannot contain control characters"),
-            )
-        if (host.any(Char::isWhitespace))
-            return Result.failure(IllegalArgumentException("Host cannot contain whitespace"))
-        if (host.any { it in INVALID_HOST_CHARS }) {
-            return Result.failure(
-                IllegalArgumentException(
-                    "Host cannot contain ';', '/', '?', '#', '@', '=', '&', ',', '\\', '{', or '}'",
-                ),
-            )
+        validateConnectionHost(dialect, host).getOrElse {
+            return Result.failure(it)
         }
-        if ((':' in host || '[' in host || ']' in host) && !isValidIpv6HostLiteral(host)) {
-            return Result.failure(IllegalArgumentException("Host contains invalid characters"))
-        }
-        if (
-            dialect == Dialect.Oracle &&
-                !isValidIpv6HostLiteral(host) &&
-                host.any { !isAsciiConnectChar(it) }
-        ) {
-            return Result.failure(IllegalArgumentException("Host contains invalid characters"))
-        }
-
-        if (database.trim().isEmpty())
-            return Result.failure(IllegalArgumentException("Database is required"))
-        if (database.any(Char::isISOControl))
-            return Result.failure(
-                IllegalArgumentException("Database cannot contain control characters"),
-            )
-        if (database.any { it in INVALID_DATABASE_CHARS }) {
-            return Result.failure(
-                IllegalArgumentException(
-                    "Database cannot contain ';', '/', '?', '#', '@', '=', '&', '\\', '{', or '}'",
-                ),
-            )
-        }
-        // ':' stays legal in the host so IPv6 literals such as "::1" still validate;
-        // jdbcAuthority brackets those hosts. On Db2 ':' in database starts extra JDBC URL
-        // properties.
-        if (dialect == Dialect.Db2 && ':' in database) {
-            return Result.failure(
-                IllegalArgumentException(
-                    "Database cannot contain ':', ';', '/', '?', '#', '@', '=', '&', '\\', '{', or '}'",
-                ),
-            )
-        }
-        if (dialect == Dialect.Oracle && database.any { !isAsciiConnectChar(it) }) {
-            return Result.failure(IllegalArgumentException("Database contains invalid characters"))
+        validateConnectionDatabase(dialect, database).getOrElse {
+            return Result.failure(it)
         }
         if (username.trim().isEmpty())
             return Result.failure(IllegalArgumentException("Username is required"))

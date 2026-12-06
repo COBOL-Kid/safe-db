@@ -1098,6 +1098,9 @@ class ParseConnectionStringTest {
         val params = (1..52).joinToString("&") { "customParam$it=value$it" }
         val parsed = parseConnectionString("postgresql://u@db.example.com:5432/app?$params")
         assertEquals(50, parsed.driverProperties.size)
-        assertTrue(parsed.warnings.any { "At most 50 driver parameters are allowed" in it })
+        assertEquals(
+            1,
+            parsed.warnings.count { "At most 50 driver parameters are allowed" in it },
+        )
     }
 }

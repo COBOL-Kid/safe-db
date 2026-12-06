@@ -2,7 +2,6 @@ package com.safedb.mcp
 
 import com.safedb.model.ConnectionDef
 import com.safedb.model.Dialect
-import com.safedb.model.DriverProperty
 import com.safedb.model.TransportSecurityMode
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -111,31 +110,43 @@ class McpCliSetupWizardTest {
     }
 
     @Test
-    fun interactiveDialectAndTransportParsersCoverAliases() {
-        assertEquals(Dialect.Postgres, parseInteractiveDialect("1"))
-        assertEquals(Dialect.Postgres, parseInteractiveDialect("pg"))
-        assertEquals(Dialect.Postgres, parseInteractiveDialect("PostgreSQL"))
-        assertEquals(Dialect.MySql, parseInteractiveDialect("2"))
-        assertEquals(Dialect.Mssql, parseInteractiveDialect("sqlserver"))
-        assertEquals(Dialect.Mssql, parseInteractiveDialect("SQL Server"))
-        assertEquals(Dialect.Oracle, parseInteractiveDialect("oracledb"))
-        assertEquals(Dialect.Db2, parseInteractiveDialect("5"))
-        assertEquals(Dialect.Db2, parseInteractiveDialect("ibm db2"))
-        assertNull(parseInteractiveDialect("sqlite"))
-        assertNull(parseInteractiveDialect("0"))
-        assertNull(parseInteractiveDialect("6"))
+    fun dialectAndTransportParsersCoverCanonicalNamesAndAliases() {
+        assertEquals(Dialect.Postgres, parseDialectName("postgres"))
+        assertEquals(Dialect.Postgres, parseDialectName("pg"))
+        assertEquals(Dialect.Postgres, parseDialectName("PostgreSQL"))
+        assertEquals(Dialect.Postgres, parseDialectName("postgre"))
+        assertEquals(Dialect.MySql, parseDialectName("mysql"))
+        assertEquals(Dialect.Mssql, parseDialectName("mssql"))
+        assertEquals(Dialect.Mssql, parseDialectName("sqlserver"))
+        assertEquals(Dialect.Mssql, parseDialectName("SQL Server"))
+        assertEquals(Dialect.Mssql, parseDialectName("sql-server"))
+        assertEquals(Dialect.Mssql, parseDialectName("ms sql"))
+        assertEquals(Dialect.Oracle, parseDialectName("oracle"))
+        assertEquals(Dialect.Oracle, parseDialectName("oracledb"))
+        assertEquals(Dialect.Oracle, parseDialectName("oracle db"))
+        assertEquals(Dialect.Db2, parseDialectName("db2"))
+        assertEquals(Dialect.Db2, parseDialectName("ibm db2"))
+        assertEquals(Dialect.Db2, parseDialectName("ibmdb2"))
+        assertNull(parseDialectName("sqlite"))
+        assertNull(parseDialectName("1"))
 
-        assertEquals(TransportSecurityMode.Disabled, parseInteractiveTransport("off"))
-        assertEquals(TransportSecurityMode.EncryptOnly, parseInteractiveTransport("require"))
-        assertEquals(TransportSecurityMode.VerifyCa, parseInteractiveTransport("verify_ca"))
-        assertEquals(TransportSecurityMode.VerifyIdentity, parseInteractiveTransport("verify-full"))
-        assertNull(parseInteractiveTransport("opportunistic"))
+        assertEquals(TransportSecurityMode.Disabled, parseTransportName("disabled"))
+        assertEquals(TransportSecurityMode.Disabled, parseTransportName("off"))
+        assertEquals(TransportSecurityMode.Disabled, parseTransportName("none"))
+        assertEquals(TransportSecurityMode.Disabled, parseTransportName("false"))
+        assertEquals(TransportSecurityMode.EncryptOnly, parseTransportName("require"))
+        assertEquals(TransportSecurityMode.EncryptOnly, parseTransportName("required"))
+        assertEquals(TransportSecurityMode.VerifyCa, parseTransportName("verify_ca"))
+        assertEquals(TransportSecurityMode.VerifyIdentity, parseTransportName("verify-full"))
+        assertNull(parseTransportName("opportunistic"))
     }
 
     @Test
-    fun suggestUniqueNameHandlesCollisions() {
+    fun suggestUniqueNameAndIsNameTakenHandleCollisionsCaseAndWhitespace() {
         assertEquals("app", suggestUniqueName("app", "db.example.com", emptyList()))
-        val takenApp = listOf(sampleMcpConnection(id = "c1", name = "APP"))
+        val takenApp = listOf(sampleMcpConnection(id = "c1", name = "  APP "))
+        assertTrue(takenApp.isNameTaken("app"))
+        assertFalse(takenApp.isNameTaken("reporting"))
         assertEquals("app (db.example.com)", suggestUniqueName("app", "db.example.com", takenApp))
         val takenHost = takenApp + sampleMcpConnection(id = "c2", name = "app (db.example.com)")
         assertEquals("app-2", suggestUniqueName("app", "db.example.com", takenHost))
@@ -144,37 +155,96 @@ class McpCliSetupWizardTest {
     }
 
     @Test
-    fun guidedSetupSupportsNumberedMenuColorAndInlineValidation() = runBlocking {
+    fun setupDraftToStringRedactsPassword() {
+        val draft =
+            SetupDraft(
+                dialect = Dialect.Postgres,
+                host = "db.example.com",
+                port = 5432,
+                database = "app",
+                username = "readonly",
+                name = "Prod",
+                transport = TransportSecurityMode.VerifyIdentity,
+                oracleWallet = null,
+                password = "SuperSecretPassword123!",
+                passwordSource = PasswordSource.Entered,
+            )
+        val text = draft.toString()
+        assertFalse(text.contains("SuperSecretPassword123!"))
+        assertTrue(text.contains("password=<redacted>"))
+        assertTrue(text.contains("Prod"))
+    }
+
+    @Test
+    fun guidedHappyPathUsesDefaultsAndFormatsTransportWithoutNestedParens() = runBlocking {
+        val service = RecordingSafeDbService()
+        val io = ScriptedCliIo {
+            "Choice [1]: " answers ""
+            "Dialect [1-5 or name]: " answers "2"
+            "Host [localhost]: " answers ""
+            "Port [3306]: " answers ""
+            "Database: " answers "app"
+            "Username: " answers "readonly"
+            "Name [app]: " answers ""
+            "Transport [" answers ""
+            secret("Password (input hidden): ", "mysql-secret")
+            "Test and save?" answers ""
+        }
+
+        val exitCode =
+            addConnection(
+                flags = ConnectionAddFlags(),
+                service = service,
+                io = io,
+                tty = true,
+                envBackend = null,
+                sharesDesktopStore = false,
+            )
+        io.assertExhausted()
+        assertEquals(0, exitCode)
+        val saved = service.connections.single()
+        assertEquals(Dialect.MySql, saved.dialect)
+        assertEquals("localhost", saved.host)
+        assertEquals(3306, saved.port)
+        assertEquals("app", saved.database)
+        assertEquals("readonly", saved.username)
+        assertEquals("app", saved.name)
+        assertEquals(TransportSecurityMode.Disabled, saved.transportSecurity.mode)
+        assertEquals("mysql-secret", service.passwords[saved.id])
+
+        val out = io.stdout.toString()
+        assertTrue(out.contains("disabled — SSL disabled (unencrypted)"))
+        assertFalse(out.contains("disabled (SSL disabled (unencrypted))"))
+        assertFalse(out.contains("mysql-secret"))
+    }
+
+    @Test
+    fun guidedInlineValidationRepromptsInvalidFields() = runBlocking {
         val service = RecordingSafeDbService()
         service.connections += sampleMcpConnection(id = "c1", name = "analytics")
         val io =
-            BufferCliIo(
-                lines =
-                    ArrayDeque(
-                        listOf(
-                            "bad-mode",
-                            "1",
-                            "sqlite",
-                            "pg",
-                            "bad host",
-                            "db.example.com",
-                            "70000",
-                            "",
-                            "",
-                            "analytics",
-                            "   ",
-                            "readonly",
-                            "analytics",
-                            "",
-                            "invalid-transport",
-                            "4",
-                            "maybe",
-                            "y",
-                        ),
-                    ),
-                passwords = ArrayDeque(listOf("")),
-                supportsColor = true,
-            )
+            ScriptedCliIo(supportsColor = true) {
+                "Choice [1]: " answers "bad-mode"
+                "Choice [1]: " answers "1"
+                "Dialect [1-5 or name]: " answers "sqlite"
+                "Dialect [1-5 or name]: " answers "pg"
+                "Host [localhost]: " answers "bad host"
+                "Host [localhost]: " answers "db.example.com"
+                "Port [5432]: " answers "70000"
+                "Port [5432]: " answers "not-a-number"
+                "Port [5432]: " answers ""
+                "Database: " answers "   "
+                "Database: " answers "analytics"
+                "Username: " answers "   "
+                "Username: " answers "readonly"
+                "Name [analytics (db.example.com)]: " answers "analytics"
+                "Name [analytics (db.example.com)]: " answers ""
+                "Transport [" answers "invalid-transport"
+                "Transport [" answers "4"
+                secret("Password (input hidden): ", "")
+                "Test and save?" answers "maybe"
+                "Test and save?" answers "y"
+            }
 
         val exitCode =
             addConnection(
@@ -185,7 +255,7 @@ class McpCliSetupWizardTest {
                 envBackend = null,
                 sharesDesktopStore = true,
             )
-
+        io.assertExhausted()
         assertEquals(0, exitCode)
         val saved = service.connections.last()
         assertEquals(Dialect.Postgres, saved.dialect)
@@ -210,662 +280,410 @@ class McpCliSetupWizardTest {
     }
 
     @Test
-    fun guidedSetupOracleAndDb2ShowDialectSpecificPromptsAndMenus() = runBlocking {
-        val oracleService = RecordingSafeDbService()
-        val oracleIo =
-            BufferCliIo(
-                lines =
-                    ArrayDeque(
-                        listOf(
-                            "",
-                            "4",
-                            "oracle.example.com",
-                            "",
-                            "FREEPDB1",
-                            "scott",
-                            "",
-                            "encrypt-only",
-                            "   ",
-                            "/wallets/prod",
-                            "",
-                        ),
-                    ),
-                passwords = ArrayDeque(listOf("ora-secret")),
-            )
+    fun guidedOraclePromptsServiceNameAndTcpsWallet() = runBlocking {
+        val service = RecordingSafeDbService()
+        val io = ScriptedCliIo {
+            "Choice [1]: " answers ""
+            "Dialect [1-5 or name]: " answers "4"
+            "Host [localhost]: " answers "oracle.example.com"
+            "Port [1521]: " answers ""
+            "Service name: " answers "FREEPDB1"
+            "Username: " answers "scott"
+            "Name [FREEPDB1]: " answers ""
+            "Transport [" answers "encrypt-only"
+            "Oracle wallet: " answers "   "
+            "Oracle wallet: " answers "/wallets/prod"
+            secret("Password (input hidden): ", "ora-secret")
+            "Test and save?" answers ""
+        }
 
         assertEquals(
             0,
             addConnection(
                 flags = ConnectionAddFlags(),
-                service = oracleService,
-                io = oracleIo,
+                service = service,
+                io = io,
                 tty = true,
                 envBackend = null,
                 sharesDesktopStore = false,
             ),
         )
-        val oracleSaved = oracleService.connections.single()
-        assertEquals(Dialect.Oracle, oracleSaved.dialect)
-        assertEquals(1521, oracleSaved.port)
-        assertEquals("FREEPDB1", oracleSaved.database)
-        assertEquals(TransportSecurityMode.VerifyCa, oracleSaved.transportSecurity.mode)
-        assertEquals("/wallets/prod", oracleSaved.transportSecurity.oracleWalletLocation)
-        assertTrue(oracleIo.stdout.toString().contains("owner-only files"))
-        assertTrue(oracleIo.stdout.toString().contains("TCPS with server identity verification"))
-        assertTrue(oracleIo.stdout.toString().contains("Oracle wallet location is required"))
-        assertTrue(oracleIo.prompts.any { it.contains("Service name:") })
-        assertFalse(oracleIo.stdout.toString().contains("ora-secret"))
-
-        val db2Service = RecordingSafeDbService()
-        val db2Io =
-            BufferCliIo(
-                lines =
-                    ArrayDeque(
-                        listOf(
-                            "",
-                            "5",
-                            "",
-                            "",
-                            "BAD:DB",
-                            "SAFEDB",
-                            "db2inst1",
-                            "",
-                            "1",
-                            "",
-                        ),
-                    ),
-                passwords = ArrayDeque(listOf("db2-secret")),
-            )
-
-        assertEquals(
-            0,
-            addConnection(
-                flags = ConnectionAddFlags(),
-                service = db2Service,
-                io = db2Io,
-                tty = true,
-                envBackend = null,
-                sharesDesktopStore = false,
-            ),
-        )
-        val db2Saved = db2Service.connections.single()
-        assertEquals(Dialect.Db2, db2Saved.dialect)
-        assertEquals(50000, db2Saved.port)
-        assertEquals("SAFEDB", db2Saved.database)
-        assertEquals(TransportSecurityMode.VerifyIdentity, db2Saved.transportSecurity.mode)
-        assertTrue(db2Io.stdout.toString().contains("Encrypts traffic with sslConnection"))
-        assertFalse(db2Io.stdout.toString().contains("SSL certificate verification only"))
+        io.assertExhausted()
+        val saved = service.connections.single()
+        assertEquals(Dialect.Oracle, saved.dialect)
+        assertEquals(1521, saved.port)
+        assertEquals("FREEPDB1", saved.database)
+        assertEquals(TransportSecurityMode.VerifyCa, saved.transportSecurity.mode)
+        assertEquals("/wallets/prod", saved.transportSecurity.oracleWalletLocation)
+        val out = io.stdout.toString()
+        assertTrue(out.contains("owner-only files"))
+        assertTrue(out.contains("TCPS with server identity verification"))
+        assertTrue(out.contains("Oracle wallet location is required"))
+        assertFalse(out.contains("ora-secret"))
     }
 
     @Test
-    fun pasteConnectionStringParsesHidesSecretAndPreservesDriverProperties() = runBlocking {
+    fun guidedDb2ShowsDb2TransportOptionsAndRejectsColonInDatabase() = runBlocking {
         val service = RecordingSafeDbService()
-        val secret = "super-secret-token"
-        val io =
-            BufferCliIo(
-                lines =
-                    ArrayDeque(
-                        listOf(
-                            "2",
-                            "analytics-prod",
-                            "y",
-                        ),
-                    ),
-                passwords =
-                    ArrayDeque(
-                        listOf(
-                            "not-a-valid-url-with-secret-$secret",
-                            "postgresql://readonly:$secret@db.example.com:5433/analytics?sslmode=require&applicationName=safedb",
-                        ),
-                    ),
-            )
+        val io = ScriptedCliIo {
+            "Choice [1]: " answers ""
+            "Dialect [1-5 or name]: " answers "5"
+            "Host [localhost]: " answers ""
+            "Port [50000]: " answers ""
+            "Database: " answers "BAD:DB"
+            "Database: " answers "SAFEDB"
+            "Username: " answers "db2inst1"
+            "Name [SAFEDB]: " answers ""
+            "Transport [" answers "1"
+            secret("Password (input hidden): ", "db2-secret")
+            "Test and save?" answers ""
+        }
 
-        assertEquals(0, executeMcpCommand(parseMcpArgs(arrayOf("setup")), service, io, tty = true))
+        assertEquals(
+            0,
+            addConnection(
+                flags = ConnectionAddFlags(),
+                service = service,
+                io = io,
+                tty = true,
+                envBackend = null,
+                sharesDesktopStore = false,
+            ),
+        )
+        io.assertExhausted()
+        val saved = service.connections.single()
+        assertEquals(Dialect.Db2, saved.dialect)
+        assertEquals(50000, saved.port)
+        assertEquals("SAFEDB", saved.database)
+        assertEquals(TransportSecurityMode.VerifyIdentity, saved.transportSecurity.mode)
+        val out = io.stdout.toString()
+        assertTrue(out.contains("Encrypts traffic with sslConnection"))
+        assertFalse(out.contains("SSL certificate verification only"))
+    }
+
+    @Test
+    fun pasteConnectionStringHidesSecretShowsSanitizedUrlAndPreservesParams() = runBlocking {
+        val service = RecordingSafeDbService()
+        val io = ScriptedCliIo {
+            "Choice [1]: " answers "2"
+            secret("Connection string (hidden): ", "not-a-valid-url")
+            secret(
+                "Connection string (hidden): ",
+                "postgresql://u:secret-pw@db.example.com:5433/analytics" +
+                    "?sslmode=verify-full&application_name=mcp&connectTimeout=5" +
+                    "&extra1=1&extra2=2&extra3=3&extra4=4",
+            )
+            "Name [analytics]: " answers ""
+            "Test and save?" answers "y"
+        }
+
+        assertEquals(
+            0,
+            addConnection(ConnectionAddFlags(), service, io, tty = true, envBackend = null),
+        )
+        io.assertExhausted()
 
         val saved = service.connections.single()
         assertEquals(Dialect.Postgres, saved.dialect)
         assertEquals("db.example.com", saved.host)
         assertEquals(5433, saved.port)
         assertEquals("analytics", saved.database)
-        assertEquals("readonly", saved.username)
-        assertEquals("analytics-prod", saved.name)
-        assertEquals(TransportSecurityMode.EncryptOnly, saved.transportSecurity.mode)
-        assertEquals(listOf(DriverProperty("applicationName", "safedb")), saved.driverProperties)
-        assertEquals(secret, service.passwords[saved.id])
+        assertEquals("u", saved.username)
+        assertEquals(TransportSecurityMode.VerifyIdentity, saved.transportSecurity.mode)
+        assertEquals("secret-pw", service.passwords[saved.id])
+        assertEquals(6, saved.driverProperties.size)
+        assertEquals(List(2) { "Connection string (hidden): " }, io.passwordPrompts)
 
-        assertTrue(io.passwordPrompts.any { it.contains("Connection string") })
-        assertTrue(io.stdout.toString().contains("1 preserved from URL"))
-        assertTrue(io.stdout.toString().contains("(provided in connection string)"))
-        assertFalse(io.stdout.toString().contains(secret))
-        assertFalse(io.stderr.toString().contains(secret))
+        val out = io.stdout.toString()
+        assertFalse(out.contains("secret-pw"))
+        assertTrue(
+            out.contains(
+                "Parsed PostgreSQL connection string: postgresql://u@db.example.com:5433/analytics",
+            ),
+        )
+        assertTrue(out.contains("6 preserved from URL ("))
+        assertTrue(out.contains("+1 more"))
+        assertTrue(out.contains("(from connection string)"))
     }
 
     @Test
-    fun pasteConnectionStringHandlesMissingFieldsWarningsAndPasswordFile() = runBlocking {
+    fun pasteConnectionStringPromptsMissingFieldsAndHonorsPasswordFile() = runBlocking {
         withTempDir { dir ->
-            val pwFile = writeOwnerOnlyPasswordFile(dir, "file-pw")
+            val pwFile = writeOwnerOnlyPasswordFile(dir, "file-override-secret")
             val service = RecordingSafeDbService()
-            val io =
-                BufferCliIo(
-                    lines =
-                        ArrayDeque(
-                            listOf(
-                                "paste",
-                                "scott",
-                                "/wallet/dir",
-                                "",
-                                "",
-                            ),
-                        ),
-                    passwords =
-                        ArrayDeque(
-                            listOf(
-                                "jdbc:db2://bad host:50000/SAFEDB",
-                                "postgresql://u@localhost:5432/bad%3Bdb",
-                                "jdbc:oracle:thin:@tcps://db.oracle.com:2484/FREEPDB1",
-                            ),
-                        ),
+            val io = ScriptedCliIo {
+                "Choice [1]: " answers "2"
+                secret("Connection string (hidden): ", "postgresql://u@bad host:5432/app")
+                secret(
+                    "Connection string (hidden): ",
+                    "jdbc:oracle:thin:urluser/urlpw@tcps://db.oracle.com:2484/FREEPDB1" +
+                        "?encrypt=ignored&oracle.net.ssl_server_dn_match=false",
                 )
+                "Oracle wallet: " answers "/wallets/ora"
+                "Name [FREEPDB1]: " answers "Oracle Pasted"
+                "Test and save?" answers "y"
+            }
 
+            val exitCode =
+                addConnection(
+                    flags = ConnectionAddFlags(passwordFile = pwFile.toString()),
+                    service = service,
+                    io = io,
+                    tty = true,
+                    envBackend = null,
+                )
+            io.assertExhausted()
+            assertEquals(0, exitCode)
+            val saved = service.connections.single()
+            assertEquals("Oracle Pasted", saved.name)
+            assertEquals("/wallets/ora", saved.transportSecurity.oracleWalletLocation)
+            assertEquals("file-override-secret", service.passwords[saved.id])
+            assertFalse(io.stdout.toString().contains("urlpw"))
+            assertFalse(io.stdout.toString().contains("file-override-secret"))
+            assertTrue(io.stdout.toString().contains("(from --password-file)"))
+
+            // URL without username or password on remote host with disabled TLS
+            val noUserService = RecordingSafeDbService()
+            val noUserIo = ScriptedCliIo {
+                "Choice [1]: " answers "paste"
+                secret(
+                    "Connection string (hidden): ",
+                    "postgresql://db.example.com:5432/app?sslmode=disable",
+                )
+                "Username: " answers "ro"
+                "Name [app]: " answers ""
+                secret("Password (input hidden): ", "entered-secret")
+                "Test and save?" answers "y"
+            }
             assertEquals(
                 0,
-                executeMcpCommand(
-                    parseMcpArgs(arrayOf("setup", "--password-file", pwFile.toString())),
-                    service,
-                    io,
+                addConnection(
+                    ConnectionAddFlags(),
+                    noUserService,
+                    noUserIo,
                     tty = true,
+                    envBackend = null,
                 ),
             )
-            val saved = service.connections.single()
-            assertEquals(Dialect.Oracle, saved.dialect)
-            assertEquals("db.oracle.com", saved.host)
-            assertEquals(2484, saved.port)
-            assertEquals("FREEPDB1", saved.database)
-            assertEquals("scott", saved.username)
-            assertEquals("/wallet/dir", saved.transportSecurity.oracleWalletLocation)
-            assertEquals("file-pw", service.passwords[saved.id])
-            val out = io.stdout.toString()
-            assertTrue(out.contains("Host cannot contain whitespace"))
-            assertTrue(out.contains("Database cannot contain"))
-            assertTrue(out.contains("Oracle TCPS requires a wallet location"))
-            assertTrue(out.contains("(will read from --password-file)"))
-            assertFalse(out.contains("file-pw"))
+            noUserIo.assertExhausted()
+            assertEquals("ro", noUserService.connections.single().username)
+            assertEquals("entered-secret", noUserService.passwords.values.single())
+            assertTrue(
+                noUserIo.stdout.toString().contains("transport is disabled for a non-local host"),
+            )
         }
     }
 
     @Test
-    fun blankPasteSwitchesBackToGuidedSetup() = runBlocking {
+    fun pasteBlankInputSwitchesToGuidedSetup() = runBlocking {
         val service = RecordingSafeDbService()
-        val io =
-            BufferCliIo(
-                lines =
-                    ArrayDeque(
-                        listOf(
-                            "2",
-                            "mysql",
-                            "",
-                            "",
-                            "shop",
-                            "reader",
-                            "",
-                            "",
-                            "",
-                        ),
-                    ),
-                passwords = ArrayDeque(listOf("", "guided-secret")),
-            )
+        val io = ScriptedCliIo {
+            "Choice [1]: " answers "2"
+            secret("Connection string (hidden): ", "   ")
+            "Dialect [1-5 or name]: " answers "postgres"
+            "Host [localhost]: " answers ""
+            "Port [5432]: " answers ""
+            "Database: " answers "app"
+            "Username: " answers "ro"
+            "Name [app]: " answers ""
+            "Transport [" answers ""
+            secret("Password (input hidden): ", "pw")
+            "Test and save?" answers "y"
+        }
 
-        assertEquals(0, executeMcpCommand(parseMcpArgs(arrayOf("setup")), service, io, tty = true))
-        val saved = service.connections.single()
-        assertEquals(Dialect.MySql, saved.dialect)
-        assertEquals("shop", saved.database)
+        assertEquals(
+            0,
+            addConnection(ConnectionAddFlags(), service, io, tty = true, envBackend = null),
+        )
+        io.assertExhausted()
         assertTrue(io.stdout.toString().contains("Switching to guided setup."))
+        assertEquals(Dialect.Postgres, service.connections.single().dialect)
     }
 
     @Test
-    fun partialFlagsSkipModeMenuAndProvidedFields() = runBlocking {
+    fun pasteRedactsSecretsOnMalformedDb2AndMarkerlessOracleUrls() = runBlocking {
         val service = RecordingSafeDbService()
-        val io =
-            BufferCliIo(
-                lines =
-                    ArrayDeque(
-                        listOf(
-                            "",
-                            "app",
-                            "readonly",
-                            "Partial PG",
-                            "",
-                            "",
-                        ),
-                    ),
-                passwords = ArrayDeque(listOf("partial-secret")),
+        val io = ScriptedCliIo {
+            "Choice [1]: " answers "2"
+            secret(
+                "Connection string (hidden): ",
+                "jdbc:db2://host:50000/DB:user=u;password:Db2Secret;",
             )
+            secret(
+                "Connection string (hidden): ",
+                "jdbc:oracle:thin:scott/Ora?Secret@localhost:1521/FREEPDB1",
+            )
+            "Name [FREEPDB1]: " answers ""
+            "Test and save?" answers "y"
+        }
 
         assertEquals(
             0,
-            executeMcpCommand(
-                parseMcpArgs(
-                    arrayOf("setup", "--dialect", "postgres", "--host", "db.example.com"),
-                ),
-                service,
-                io,
-                tty = true,
-            ),
+            addConnection(ConnectionAddFlags(), service, io, tty = true, envBackend = null),
         )
+        io.assertExhausted()
+
         val saved = service.connections.single()
-        assertEquals(Dialect.Postgres, saved.dialect)
-        assertEquals("db.example.com", saved.host)
-        assertEquals(5432, saved.port)
-        assertEquals("Partial PG", saved.name)
-        assertFalse(io.stdout.toString().contains("How would you like to configure"))
-    }
-
-    @Test
-    fun explicitInvalidHostOrDuplicateNameOnTtyFailsFast() = runBlocking {
-        val service = RecordingSafeDbService()
-        service.connections += sampleMcpConnection(id = "c1", name = "Prod")
-
-        val dupIo = BufferCliIo()
-        assertEquals(
-            1,
-            executeMcpCommand(
-                parseMcpArgs(arrayOf("setup", "--name", "prod")),
-                service,
-                dupIo,
-                tty = true,
-            ),
-        )
-        assertTrue(dupIo.stderr.toString().contains("A connection named 'prod' already exists"))
-
-        val badHostIo = BufferCliIo()
-        assertEquals(
-            1,
-            executeMcpCommand(
-                parseMcpArgs(arrayOf("setup", "--dialect", "postgres", "--host", "bad host")),
-                service,
-                badHostIo,
-                tty = true,
-            ),
-        )
-        assertTrue(badHostIo.stderr.toString().contains("Host cannot contain whitespace"))
-    }
-
-    @Test
-    fun reviewCancelAndEditMenuHandleCrossFieldChanges() = runBlocking {
-        // Explicit 'n' cancels cleanly at review
-        val cancelService = RecordingSafeDbService()
-        val cancelIo =
-            BufferCliIo(
-                lines =
-                    ArrayDeque(
-                        listOf("", "1", "", "", "app", "readonly", "", "", "n"),
-                    ),
-                passwords = ArrayDeque(listOf("secret")),
-            )
-        assertEquals(
-            1,
-            executeMcpCommand(parseMcpArgs(arrayOf("setup")), cancelService, cancelIo, tty = true),
-        )
-        assertTrue(cancelService.connections.isEmpty())
-        assertEquals("safe-db-mcp: canceled\n", cancelIo.stderr.toString())
-
-        // Edit multiple fields via 'e' including dialect switching side-effects and '0' Done
-        val editService = RecordingSafeDbService()
-        val editIo =
-            BufferCliIo(
-                lines =
-                    ArrayDeque(
-                        listOf(
-                            "paste",
-                            "",
-                            // e -> 0 (Done without editing)
-                            "e",
-                            "bad-field",
-                            "0",
-                            // e -> 2 (Host -> remote, warns transport disabled if disabled; here
-                            // SSL is on)
-                            "e",
-                            "2",
-                            "db.internal",
-                            // e -> 3 (Port)
-                            "e",
-                            "3",
-                            "5432",
-                            // e -> 4 (Database)
-                            "e",
-                            "4",
-                            "bad_oracle_db$",
-                            // e -> 5 (Username)
-                            "e",
-                            "5",
-                            "ora_user",
-                            // e -> 6 (Name)
-                            "e",
-                            "6",
-                            "Oracle Reporting",
-                            // e -> 7 (Transport -> disabled)
-                            "e",
-                            "7",
-                            "disabled",
-                            // e -> 7 (Transport -> verify-identity)
-                            "e",
-                            "7",
-                            "verify-identity",
-                            // e -> 1 (Dialect -> Oracle: updates port 5432->1521, clears params,
-                            // prompts bad DB & wallet)
-                            "e",
-                            "1",
-                            "oracle",
-                            "FREEPDB1",
-                            "/wallets/ora",
-                            // e -> 9 (Oracle wallet)
-                            "e",
-                            "9",
-                            "/wallets/ora-v2",
-                            // e -> 8 (Password)
-                            "e",
-                            "8",
-                            // Confirm!
-                            "y",
-                        ),
-                    ),
-                passwords =
-                    ArrayDeque(
-                        listOf(
-                            "postgresql://olduser:oldpw@localhost:5432/olddb?sslmode=require&applicationName=cli",
-                            "new-secret",
-                        ),
-                    ),
-            )
-
-        assertEquals(
-            0,
-            executeMcpCommand(parseMcpArgs(arrayOf("setup")), editService, editIo, tty = true),
-        )
-        val saved = editService.connections.single()
-        assertEquals(Dialect.Oracle, saved.dialect)
-        assertEquals("db.internal", saved.host)
-        assertEquals(1521, saved.port)
-        assertEquals("FREEPDB1", saved.database)
-        assertEquals("ora_user", saved.username)
-        assertEquals("Oracle Reporting", saved.name)
-        assertEquals(TransportSecurityMode.VerifyIdentity, saved.transportSecurity.mode)
-        assertEquals("/wallets/ora-v2", saved.transportSecurity.oracleWalletLocation)
-        assertTrue(saved.driverProperties.isEmpty())
-        assertEquals("new-secret", editService.passwords[saved.id])
-
-        val out = editIo.stdout.toString()
-        assertTrue(out.contains("Updated port to 1521 (Oracle default)."))
-        assertTrue(out.contains("Cleared URL driver parameters after dialect change."))
-        assertTrue(out.contains("Service needs updating for Oracle"))
-        assertFalse(out.contains("oldpw"))
-        assertFalse(out.contains("new-secret"))
-    }
-
-    @Test
-    fun failureRecoverySupportsEditRetrySameAndCancelWithTargetedTips() = runBlocking {
-        // 1) Auth error -> Edit password (choice 1 -> field 8) -> succeeds; also tests retry same
-        // (2)
-        var attempts = 0
-        val retryService =
-            object : RecordingSafeDbService() {
-                override suspend fun testConnection(def: ConnectionDef, password: String?): String {
-                    tested = def to password
-                    attempts += 1
-                    return when (attempts) {
-                        1 -> error("Authentication failed for user ${def.username}")
-                        2 -> error("Could not connect to ${def.host}:${def.port}")
-                        else -> "ok"
-                    }
-                }
-            }
-        val retryIo =
-            BufferCliIo(
-                lines =
-                    ArrayDeque(
-                        listOf(
-                            "",
-                            "postgres",
-                            "",
-                            "",
-                            "app",
-                            "readonly",
-                            "",
-                            "",
-                            "y",
-                            // Attempt 1 fails (auth) -> invalid choice -> 1 (edit) -> 8 (password)
-                            // -> confirm
-                            "9",
-                            "1",
-                            "8",
-                            "y",
-                            // Attempt 2 fails (network) -> 2 (retry same) -> Attempt 3 succeeds!
-                            "2",
-                        ),
-                    ),
-                passwords = ArrayDeque(listOf("wrong-pw", "right-pw")),
-            )
-
-        assertEquals(
-            0,
-            executeMcpCommand(parseMcpArgs(arrayOf("setup")), retryService, retryIo, tty = true),
-        )
-        assertEquals(3, attempts)
-        assertEquals("right-pw", retryService.passwords.values.single())
-        val out = retryIo.stdout.toString()
-        assertTrue(out.contains("Tip: Check Username (5) and Password (8)."))
-        assertTrue(
-            out.contains(
-                "Tip: Check Host (2), Port (3), and ensure the database server is reachable.",
-            ),
-        )
-        assertFalse(out.contains("wrong-pw"))
-        assertFalse(out.contains("right-pw"))
-
-        // 2) TLS failure tip + explicit cancel (3)
-        val tlsService =
-            RecordingSafeDbService().apply {
-                testError =
-                    "Could not connect to db:5432 (TLS handshake failed; check the transport setting)"
-            }
-        val tlsIo =
-            BufferCliIo(
-                lines =
-                    ArrayDeque(
-                        listOf(
-                            "",
-                            "postgres",
-                            "db.example.com",
-                            "",
-                            "app",
-                            "readonly",
-                            "",
-                            "",
-                            "y",
-                            "3",
-                        ),
-                    ),
-                passwords = ArrayDeque(listOf("secret")),
-            )
-        assertEquals(
-            1,
-            executeMcpCommand(parseMcpArgs(arrayOf("setup")), tlsService, tlsIo, tty = true),
-        )
-        assertTrue(tlsService.connections.isEmpty())
-        assertTrue(tlsIo.stdout.toString().contains("Tip: Check Transport (7)"))
-        assertEquals("safe-db-mcp: canceled\n", tlsIo.stderr.toString())
-
-        // 3) Oracle TLS failure tip names Oracle wallet (9)
-        assertEquals(
-            "Tip: Check Transport (7) and Oracle wallet (9).",
-            failureTip("TLS handshake failed", Dialect.Oracle),
-        )
-    }
-
-    @Test
-    fun pasteRedactsMalformedDb2AndMarkerlessOracleQuerySecrets() = runBlocking {
-        val service = RecordingSafeDbService()
-        val io =
-            BufferCliIo(
-                lines =
-                    ArrayDeque(
-                        listOf(
-                            "2",
-                            "OraMarkerless",
-                            "y",
-                        ),
-                    ),
-                passwords =
-                    ArrayDeque(
-                        listOf(
-                            "jdbc:db2://localhost:50000/SAFEDB:user=u;password:TopSecret;",
-                            "jdbc:oracle:thin:scott/p?123@localhost:1521/FREEPDB1",
-                        ),
-                    ),
-            )
-
-        assertEquals(0, executeMcpCommand(parseMcpArgs(arrayOf("setup")), service, io, tty = true))
-        val saved = service.connections.single()
-        assertEquals(Dialect.Oracle, saved.dialect)
-        assertEquals("localhost", saved.host)
-        assertEquals(1521, saved.port)
-        assertEquals("FREEPDB1", saved.database)
-        assertEquals("scott", saved.username)
-        assertEquals("p?123", service.passwords[saved.id])
-
+        assertEquals("Ora?Secret", service.passwords[saved.id])
         val out = io.stdout.toString()
-        val err = io.stderr.toString()
-        assertTrue(out.contains("malformed property"))
-        assertFalse(out.contains("TopSecret"))
-        assertFalse(err.contains("TopSecret"))
-        assertFalse(out.contains("p?123"))
-        assertFalse(err.contains("p?123"))
+        assertFalse(out.contains("Db2Secret"))
+        assertFalse(out.contains("Ora?Secret"))
+        assertTrue(out.contains("jdbc:oracle:thin:@localhost:1521/FREEPDB1"))
     }
 
     @Test
-    fun nameFlagAllowsPasteModeShowsPreservedParamNamesAndCanClearThem() = runBlocking {
-        val sixParams = (1..6).map { DriverProperty("p$it", "v$it") }
-        assertEquals(
-            "6 preserved from URL (p1, p2, p3, p4, p5, +1 more)",
-            formatPreservedParamsSummary(sixParams),
-        )
-
+    fun nameFlagStillShowsEntryMenuAndEditCanClearUrlParams() = runBlocking {
         val service = RecordingSafeDbService()
-        val io =
-            BufferCliIo(
-                lines =
-                    ArrayDeque(
-                        listOf(
-                            "2",
-                            "e",
-                            "c",
-                            "y",
-                        ),
-                    ),
-                passwords =
-                    ArrayDeque(
-                        listOf(
-                            "postgresql://readonly:pw@db.example.com:5432/analytics?sslmode=verify-full&applicationName=cli&currentSchema=reporting",
-                        ),
-                    ),
+        val io = ScriptedCliIo {
+            "Choice [1]: " answers "2"
+            secret(
+                "Connection string (hidden): ",
+                "postgresql://u:pw@localhost:5432/app?application_name=mcp&connectTimeout=5",
             )
+            "Test and save?" answers "e"
+            "Field [0]: " answers "9"
+            "Field [0]: " answers "c"
+            "Test and save?" answers "y"
+        }
 
         assertEquals(
             0,
-            executeMcpCommand(
-                parseMcpArgs(arrayOf("setup", "--name", "Named Paste")),
-                service,
-                io,
+            addConnection(
+                flags = ConnectionAddFlags(name = "Named Paste"),
+                service = service,
+                io = io,
                 tty = true,
+                envBackend = null,
             ),
         )
+        io.assertExhausted()
         val saved = service.connections.single()
         assertEquals("Named Paste", saved.name)
         assertTrue(saved.driverProperties.isEmpty())
-        val out = io.stdout.toString()
-        assertTrue(out.contains("How would you like to configure"))
-        assertTrue(out.contains("2 preserved from URL (applicationName, currentSchema)"))
-        assertTrue(out.contains("Cleared URL driver parameters."))
-        assertFalse(io.prompts.any { it.startsWith("Name [") })
+        assertTrue(io.stdout.toString().contains("Cleared URL driver parameters."))
     }
 
     @Test
-    fun guidedSetupNormalizesExplicitTransportFlagAndWarnsOnRemoteDisabled() = runBlocking {
-        val db2Service = RecordingSafeDbService()
-        val db2Io =
-            BufferCliIo(
-                lines =
-                    ArrayDeque(
-                        listOf(
-                            "db.example.com",
-                            "",
-                            "SAFEDB",
-                            "db2inst1",
-                            "",
-                            "y",
-                        ),
-                    ),
-                passwords = ArrayDeque(listOf("db2-pw")),
-            )
+    fun partialFlagsAskOnlyMissingRequiredApplyDefaultsAndShowReview() = runBlocking {
+        val service = RecordingSafeDbService()
+        val io = ScriptedCliIo {
+            "Database: " answers "app"
+            secret("Password (input hidden): ", "partial-secret")
+            "Test and save?" answers "e"
+            "Field [0]: " answers "2"
+            "Host [localhost]: " answers "db.example.com"
+            "Test and save?" answers "y"
+        }
 
+        val exitCode =
+            addConnection(
+                flags =
+                    ConnectionAddFlags(
+                        dialect = "pg",
+                        port = 55432,
+                        username = "readonly",
+                    ),
+                service = service,
+                io = io,
+                tty = true,
+                envBackend = null,
+            )
+        io.assertExhausted()
+        assertEquals(0, exitCode)
+        val saved = service.connections.single()
+        assertEquals(Dialect.Postgres, saved.dialect)
+        assertEquals("db.example.com", saved.host)
+        assertEquals(55432, saved.port)
+        assertEquals("app", saved.database)
+        assertEquals("readonly", saved.username)
+        assertEquals("app", saved.name)
+        assertEquals(TransportSecurityMode.Disabled, saved.transportSecurity.mode)
+        assertFalse(io.stdout.toString().contains("partial-secret"))
+    }
+
+    @Test
+    fun onlyPasswordMissingSkipsReviewAndTestsImmediately() = runBlocking {
+        val service = RecordingSafeDbService()
+        val io = ScriptedCliIo { secret("Password (input hidden): ", "fast-secret") }
+
+        val exitCode =
+            addConnection(
+                flags =
+                    ConnectionAddFlags(
+                        dialect = "postgres",
+                        database = "app",
+                        username = "readonly",
+                    ),
+                service = service,
+                io = io,
+                tty = true,
+                envBackend = null,
+            )
+        io.assertExhausted()
+        assertEquals(0, exitCode)
+        val saved = service.connections.single()
+        assertEquals("localhost", saved.host)
+        assertEquals(5432, saved.port)
+        assertEquals("app", saved.name)
+        assertEquals(TransportSecurityMode.Disabled, saved.transportSecurity.mode)
+        assertEquals("fast-secret", service.passwords[saved.id])
+        assertFalse(io.stdout.toString().contains("Review connection:"))
+    }
+
+    @Test
+    fun explicitTransportFlagNormalizesAndWarnsOnRemoteDisabledInInteractiveMode() = runBlocking {
+        val mssqlService = RecordingSafeDbService()
+        val mssqlIo = ScriptedCliIo {
+            "Username: " answers "sa"
+            secret("Password (input hidden): ", "mssql-secret")
+            "Test and save?" answers "y"
+        }
         assertEquals(
             0,
-            executeMcpCommand(
-                parseMcpArgs(
-                    arrayOf("setup", "--dialect", "db2", "--transport", "encrypt-only"),
-                ),
-                db2Service,
-                db2Io,
+            addConnection(
+                flags =
+                    ConnectionAddFlags(
+                        dialect = "mssql",
+                        host = "db.example.com",
+                        database = "app",
+                        transport = "verify-ca",
+                    ),
+                service = mssqlService,
+                io = mssqlIo,
                 tty = true,
+                envBackend = null,
             ),
         )
+        mssqlIo.assertExhausted()
         assertEquals(
             TransportSecurityMode.VerifyIdentity,
-            db2Service.connections.single().transportSecurity.mode,
+            mssqlService.connections.single().transportSecurity.mode,
         )
-        val db2Out = db2Io.stdout.toString()
-        assertTrue(db2Out.contains("Db2 SSL is either on with hostname verification or off"))
-        assertTrue(db2Out.contains("Transport: verify-identity (SSL with hostname verification)"))
+        assertTrue(mssqlIo.stdout.toString().contains("Note: SQL Server"))
 
         val remoteDisabledService = RecordingSafeDbService()
-        val remoteDisabledIo =
-            BufferCliIo(
-                lines =
-                    ArrayDeque(
-                        listOf(
-                            "",
-                            "app",
-                            "readonly",
-                            "",
-                            "y",
-                        ),
-                    ),
-                passwords = ArrayDeque(listOf("pg-pw")),
-            )
-
+        val remoteDisabledIo = ScriptedCliIo {
+            "Username: " answers "ro"
+            secret("Password (input hidden): ", "pg-secret")
+            "Test and save?" answers "y"
+        }
         assertEquals(
             0,
-            executeMcpCommand(
-                parseMcpArgs(
-                    arrayOf(
-                        "setup",
-                        "--dialect",
-                        "postgres",
-                        "--host",
-                        "db.example.com",
-                        "--transport",
-                        "disabled",
+            addConnection(
+                flags =
+                    ConnectionAddFlags(
+                        dialect = "postgres",
+                        host = "db.example.com",
+                        database = "app",
+                        transport = "off",
                     ),
-                ),
-                remoteDisabledService,
-                remoteDisabledIo,
+                service = remoteDisabledService,
+                io = remoteDisabledIo,
                 tty = true,
+                envBackend = null,
             ),
         )
-        assertEquals(
-            TransportSecurityMode.Disabled,
-            remoteDisabledService.connections.single().transportSecurity.mode,
-        )
+        remoteDisabledIo.assertExhausted()
         assertTrue(
             remoteDisabledIo.stdout
                 .toString()
@@ -874,67 +692,258 @@ class McpCliSetupWizardTest {
     }
 
     @Test
-    fun editMenuPreservesCurrentValuesOnEnterIncludingCustomNameAndWallet() = runBlocking {
-        val service = RecordingSafeDbService()
-        val io =
-            BufferCliIo(
-                lines =
-                    ArrayDeque(
-                        listOf(
-                            "1",
-                            "oracle",
-                            "ora.example.com",
-                            "1522",
-                            "FREEPDB1",
-                            "scott",
-                            "Custom Ora",
-                            "1",
-                            "/wallets/prod",
-                            // Edit every non-password field pressing Enter ("") to keep defaults
-                            "e",
-                            "1",
-                            "",
-                            "e",
-                            "2",
-                            "",
-                            "e",
-                            "3",
-                            "",
-                            "e",
-                            "4",
-                            "",
-                            "e",
-                            "5",
-                            "",
-                            "e",
-                            "6",
-                            "",
-                            "e",
-                            "7",
-                            "",
-                            "e",
-                            "9",
-                            "",
-                            "y",
-                        ),
-                    ),
-                passwords = ArrayDeque(listOf("ora-pw")),
-            )
+    fun invalidExplicitHostOrDatabaseFlagExits2BeforePrompts() = runBlocking {
+        val hostService = RecordingSafeDbService()
+        val hostIo = ScriptedCliIo {}
+        val hostCmd = parseMcpArgs(arrayOf("setup", "--dialect", "postgres", "--host", "bad host"))
+        assertEquals(2, executeMcpCommand(hostCmd, hostService, hostIo, tty = true))
+        hostIo.assertExhausted()
+        assertTrue(hostIo.stderr.toString().contains("Invalid --host:"))
 
-        assertEquals(0, executeMcpCommand(parseMcpArgs(arrayOf("setup")), service, io, tty = true))
-        val saved = service.connections.single()
-        assertEquals(Dialect.Oracle, saved.dialect)
-        assertEquals("ora.example.com", saved.host)
-        assertEquals(1522, saved.port)
-        assertEquals("FREEPDB1", saved.database)
-        assertEquals("scott", saved.username)
-        assertEquals("Custom Ora", saved.name)
-        assertEquals(TransportSecurityMode.VerifyIdentity, saved.transportSecurity.mode)
-        assertEquals("/wallets/prod", saved.transportSecurity.oracleWalletLocation)
-        assertTrue(io.prompts.any { it == "Name [Custom Ora]: " })
-        assertTrue(io.prompts.any { it == "Oracle wallet [/wallets/prod]: " })
-        assertTrue(io.prompts.any { it == "Service name [FREEPDB1]: " })
-        assertTrue(io.prompts.any { it == "Username [scott]: " })
+        val dbService = RecordingSafeDbService()
+        val dbIo = ScriptedCliIo {}
+        val dbCmd = parseMcpArgs(arrayOf("setup", "--dialect", "db2", "--database", "BAD:DB"))
+        assertEquals(2, executeMcpCommand(dbCmd, dbService, dbIo, tty = true))
+        dbIo.assertExhausted()
+        assertTrue(dbIo.stderr.toString().contains("Invalid --database:"))
+
+        // Flag valid generically, invalid once dialect is chosen interactively
+        val deferredDbService = RecordingSafeDbService()
+        val deferredDbIo = ScriptedCliIo { "Dialect [1-5 or name]: " answers "5" }
+        val deferredDbCmd = parseMcpArgs(arrayOf("setup", "--database", "BAD:DB"))
+        assertEquals(
+            2,
+            executeMcpCommand(deferredDbCmd, deferredDbService, deferredDbIo, tty = true),
+        )
+        deferredDbIo.assertExhausted()
+        assertTrue(deferredDbIo.stderr.toString().contains("Invalid --database:"))
+
+        val deferredHostService = RecordingSafeDbService()
+        val deferredHostIo = ScriptedCliIo { "Dialect [1-5 or name]: " answers "oracle" }
+        val deferredHostCmd = parseMcpArgs(arrayOf("setup", "--host", "host\u00e9.example.com"))
+        assertEquals(
+            2,
+            executeMcpCommand(deferredHostCmd, deferredHostService, deferredHostIo, tty = true),
+        )
+        deferredHostIo.assertExhausted()
+        assertTrue(deferredHostIo.stderr.toString().contains("Invalid --host:"))
+    }
+
+    @Test
+    fun duplicateNameFlagFailsFastBeforePrompts() = runBlocking {
+        val service = RecordingSafeDbService()
+        service.connections += sampleMcpConnection(id = "c1", name = "Prod")
+        val io = ScriptedCliIo {}
+        val cmd = parseMcpArgs(arrayOf("setup", "--name", "  PROD  "))
+
+        assertEquals(1, executeMcpCommand(cmd, service, io, tty = true))
+        io.assertExhausted()
+        assertTrue(io.stderr.toString().contains("A connection named 'PROD' already exists"))
+    }
+
+    @Test
+    fun reviewEditDialectUpdatesDefaultPortNormalizesTransportClearsParamsAndValidatesFields() =
+        runBlocking {
+            val service = RecordingSafeDbService()
+            val io = ScriptedCliIo {
+                "Choice [1]: " answers "2"
+                secret(
+                    "Connection string (hidden): ",
+                    "postgresql://u:pw@db.example.com:5432/app:1?sslmode=verify-ca&application_name=mcp",
+                )
+                "Name [app:1]: " answers "Edited"
+                // Same dialect keeps everything untouched
+                "Test and save?" answers "e"
+                "Field [0]: " answers "1"
+                "Dialect [1-5 or name, default postgres]: " answers ""
+                // Switch Postgres -> Db2: updates port 5432->50000, VerifyCa->VerifyIdentity,
+                // clears params, rejects app:1
+                "Test and save?" answers "e"
+                "Field [0]: " answers "1"
+                "Dialect [1-5 or name, default postgres]: " answers "5"
+                "Database: " answers "SAFEDB"
+                // Switch Db2 -> Oracle (non-ASCII host rejected on Oracle, wallet required)
+                "Test and save?" answers "e"
+                "Field [0]: " answers "2"
+                "Host [db.example.com]: " answers "host\u00e9.example.com"
+                "Test and save?" answers "e"
+                "Field [0]: " answers "1"
+                "Dialect [1-5 or name, default db2]: " answers "4"
+                "Host [localhost]: " answers "ora.example.com"
+                "Oracle wallet: " answers "/wallets/ora"
+                "Test and save?" answers "y"
+            }
+
+            assertEquals(
+                0,
+                addConnection(ConnectionAddFlags(), service, io, tty = true, envBackend = null),
+            )
+            io.assertExhausted()
+            val saved = service.connections.single()
+            assertEquals(Dialect.Oracle, saved.dialect)
+            assertEquals("ora.example.com", saved.host)
+            assertEquals(1521, saved.port)
+            assertEquals("SAFEDB", saved.database)
+            assertEquals(TransportSecurityMode.VerifyIdentity, saved.transportSecurity.mode)
+            assertEquals("/wallets/ora", saved.transportSecurity.oracleWalletLocation)
+            assertTrue(saved.driverProperties.isEmpty())
+            val out = io.stdout.toString()
+            assertTrue(out.contains("Updated port to 50000 (Db2 default)."))
+            assertTrue(out.contains("Cleared URL driver parameters after dialect change."))
+            assertTrue(out.contains("Host needs updating for Oracle:"))
+            assertTrue(out.contains("Database needs updating for Db2:"))
+        }
+
+    @Test
+    fun editMenuPreservesCurrentValuesOnEnterAndPromptsWalletWhenEnablingOracleTcps() =
+        runBlocking {
+            val service = RecordingSafeDbService()
+            val io = ScriptedCliIo {
+                "Choice [1]: " answers "1"
+                "Dialect [1-5 or name]: " answers "oracle"
+                "Host [localhost]: " answers ""
+                "Port [1521]: " answers ""
+                "Service name: " answers "FREEPDB1"
+                "Username: " answers "scott"
+                "Name [FREEPDB1]: " answers ""
+                "Transport [" answers ""
+                secret("Password (input hidden): ", "pw1")
+                // Field 0 (Done immediately)
+                "Test and save?" answers "e"
+                "Field [0]: " answers "0"
+                // Invalid field + empty-params 'c' warning, then preserve
+                // host/port/service/user/name on Enter
+                "Test and save?" answers "e"
+                "Field [0]: " answers "bad"
+                "Field [0]: " answers "c"
+                "Field [0]: " answers "2"
+                "Host [localhost]: " answers ""
+                "Test and save?" answers "e"
+                "Field [0]: " answers "3"
+                "Port [1521]: " answers ""
+                "Test and save?" answers "e"
+                "Field [0]: " answers "4"
+                "Service name [FREEPDB1]: " answers ""
+                "Test and save?" answers "e"
+                "Field [0]: " answers "5"
+                "Username [scott]: " answers ""
+                "Test and save?" answers "e"
+                "Field [0]: " answers "6"
+                "Name [FREEPDB1]: " answers ""
+                // Switch transport disabled -> verify-identity (prompts wallet)
+                "Test and save?" answers "e"
+                "Field [0]: " answers "7"
+                "Transport [" answers "1"
+                "Oracle wallet: " answers "/wallets/initial"
+                // Edit wallet keeping default on Enter
+                "Test and save?" answers "e"
+                "Field [0]: " answers "9"
+                "Oracle wallet [/wallets/initial]: " answers ""
+                // Confirm remote host warning when editing host under disabled transport
+                "Test and save?" answers "e"
+                "Field [0]: " answers "7"
+                "Transport [" answers "disabled"
+                "Test and save?" answers "e"
+                "Field [0]: " answers "2"
+                "Host [localhost]: " answers "remote.example.com"
+                "Test and save?" answers "y"
+            }
+
+            assertEquals(
+                0,
+                addConnection(ConnectionAddFlags(), service, io, tty = true, envBackend = null),
+            )
+            io.assertExhausted()
+            val saved = service.connections.single()
+            assertEquals("remote.example.com", saved.host)
+            assertEquals(TransportSecurityMode.Disabled, saved.transportSecurity.mode)
+            assertNull(saved.transportSecurity.oracleWalletLocation)
+            assertTrue(io.stdout.toString().contains("consider updating Transport (7)"))
+        }
+
+    @Test
+    fun testFailureSupportsEditRetryAndRetrySameWithTargetedTips() = runBlocking {
+        var attempt = 0
+        val service =
+            object : RecordingSafeDbService() {
+                override suspend fun testConnection(def: ConnectionDef, password: String?): String {
+                    tested = def to password
+                    attempt += 1
+                    return when (attempt) {
+                        1 -> throw IllegalStateException("authentication failed for user readonly")
+                        2 -> throw IllegalStateException("TLS handshake failed: unknown CA")
+                        else -> "ok"
+                    }
+                }
+            }
+        val io = ScriptedCliIo {
+            "Choice [1]: " answers "1"
+            "Dialect [1-5 or name]: " answers "postgres"
+            "Host [localhost]: " answers "db.example.com"
+            "Port [5432]: " answers ""
+            "Database: " answers "app"
+            "Username: " answers "readonly"
+            "Name [app]: " answers ""
+            "Transport [" answers "1"
+            secret("Password (input hidden): ", "wrong")
+            "Test and save?" answers "y"
+            "Choice [1]: " answers "1"
+            "Field [0]: " answers "8"
+            secret("Password (input hidden): ", "fixed")
+            "Test and save?" answers "y"
+            "Choice [1]: " answers "invalid"
+            "Choice [1]: " answers "2"
+        }
+
+        assertEquals(
+            0,
+            addConnection(ConnectionAddFlags(), service, io, tty = true, envBackend = null),
+        )
+        io.assertExhausted()
+        assertEquals(3, attempt)
+        assertEquals("fixed", service.passwords.values.single())
+        val out = io.stdout.toString()
+        assertTrue(out.contains("Tip: Check Username (5) and Password (8)."))
+        assertTrue(out.contains("Tip: Check Transport (7) —"))
+
+        assertEquals(
+            "Tip: Check Transport (7) and Oracle wallet (9).",
+            failureTip("Oracle wallet error", Dialect.Oracle),
+        )
+        assertEquals(
+            "Tip: Check Host (2), Port (3), and ensure the database server is reachable.",
+            failureTip("Connection timed out", Dialect.Postgres),
+        )
+    }
+
+    @Test
+    fun saveFailureAfterSuccessfulTestExits1WithoutShowingRetryMenu() = runBlocking {
+        val service =
+            RecordingSafeDbService().apply {
+                createError = IllegalStateException("disk full while writing credentials")
+            }
+        val io = ScriptedCliIo {
+            "Choice [1]: " answers "1"
+            "Dialect [1-5 or name]: " answers "postgres"
+            "Host [localhost]: " answers ""
+            "Port [5432]: " answers ""
+            "Database: " answers "app"
+            "Username: " answers "ro"
+            "Name [app]: " answers ""
+            "Transport [" answers ""
+            secret("Password (input hidden): ", "s3cret")
+            "Test and save?" answers "y"
+        }
+
+        val exitCode = executeMcpCommand(parseMcpArgs(arrayOf("setup")), service, io, tty = true)
+        io.assertExhausted()
+        assertEquals(1, exitCode)
+        assertTrue(service.connections.isEmpty())
+        val out = io.stdout.toString()
+        assertTrue(out.contains("Connection test succeeded."))
+        assertFalse(out.contains("Connection test failed"))
+        assertFalse(out.contains("What would you like to do?"))
+        assertTrue(io.stderr.toString().contains("disk full while writing credentials"))
     }
 
     @Test
@@ -944,40 +953,119 @@ class McpCliSetupWizardTest {
             object : RecordingSafeDbService() {
                 override suspend fun listConnections(): List<ConnectionDef> {
                     listCalls += 1
-                    // Inject a concurrent connection after review confirmation (3rd call)
-                    if (listCalls == 3 && connections.none { it.name == "app" }) {
-                        connections += sampleMcpConnection(id = "c-concurrent", name = "app")
+                    return if (listCalls >= 3) {
+                        listOf(sampleMcpConnection(id = "c1", name = "app"))
+                    } else {
+                        emptyList()
                     }
-                    return connections.toList()
                 }
             }
-        val io =
-            BufferCliIo(
-                lines =
-                    ArrayDeque(
-                        listOf(
-                            "1",
-                            "1",
-                            "localhost",
-                            "",
-                            "app",
-                            "readonly",
-                            "",
-                            "",
-                            "y",
-                            "",
-                            "y",
-                        ),
-                    ),
-                passwords = ArrayDeque(listOf("pw")),
-            )
+        val io = ScriptedCliIo {
+            "Choice [1]: " answers "1"
+            "Dialect [1-5 or name]: " answers "postgres"
+            "Host [localhost]: " answers ""
+            "Port [5432]: " answers ""
+            "Database: " answers "app"
+            "Username: " answers "ro"
+            "Name [app]: " answers ""
+            "Transport [" answers ""
+            secret("Password (input hidden): ", "s3cret")
+            "Test and save?" answers "y"
+            "Name [app (localhost)]: " answers ""
+            "Test and save?" answers "y"
+        }
 
-        assertEquals(0, executeMcpCommand(parseMcpArgs(arrayOf("setup")), service, io, tty = true))
-        assertEquals(listOf("app", "app (localhost)"), service.connections.map { it.name })
-        assertTrue(
-            io.stdout
-                .toString()
-                .contains("A connection named 'app' already exists. Choose a different name."),
+        assertEquals(
+            0,
+            addConnection(ConnectionAddFlags(), service, io, tty = true, envBackend = null),
         )
+        io.assertExhausted()
+        assertEquals("app (localhost)", service.connections.single().name)
+        assertTrue(io.stdout.toString().contains("A connection named 'app' already exists"))
+    }
+
+    @Test
+    fun cancelAtReviewFailureMenuAndEofExits130WithCleanMessage() = runBlocking {
+        // Cancel with 'n' at review
+        val reviewCancelIo = ScriptedCliIo {
+            "Choice [1]: " answers ""
+            "Dialect [1-5 or name]: " answers "postgres"
+            "Host [localhost]: " answers ""
+            "Port [5432]: " answers ""
+            "Database: " answers "app"
+            "Username: " answers "ro"
+            "Name [app]: " answers ""
+            "Transport [" answers ""
+            secret("Password (input hidden): ", "pw")
+            "Test and save?" answers "n"
+        }
+        val reviewCancelSvc = RecordingSafeDbService()
+        assertEquals(
+            130,
+            executeMcpCommand(
+                parseMcpArgs(arrayOf("setup")),
+                reviewCancelSvc,
+                reviewCancelIo,
+                tty = true,
+            ),
+        )
+        reviewCancelIo.assertExhausted()
+        assertTrue(reviewCancelSvc.connections.isEmpty())
+        assertEquals("Setup canceled; nothing was saved.\n", reviewCancelIo.stderr.toString())
+
+        // Cancel with '3' at failure menu
+        val failCancelIo = ScriptedCliIo {
+            secret("Password (input hidden): ", "pw")
+            "Choice [1]: " answers "3"
+        }
+        val failCancelSvc = RecordingSafeDbService().apply { testError = "connection refused" }
+        val partialCmd =
+            parseMcpArgs(
+                arrayOf(
+                    "setup",
+                    "--dialect",
+                    "postgres",
+                    "--database",
+                    "app",
+                    "--username",
+                    "ro",
+                ),
+            )
+        assertEquals(130, executeMcpCommand(partialCmd, failCancelSvc, failCancelIo, tty = true))
+        failCancelIo.assertExhausted()
+        assertEquals("Setup canceled; nothing was saved.\n", failCancelIo.stderr.toString())
+
+        // EOF on line prompt prints newline before stderr message
+        val lineEofIo = ScriptedCliIo { eofAt("Choice [1]: ") }
+        assertEquals(
+            130,
+            executeMcpCommand(
+                parseMcpArgs(arrayOf("setup")),
+                RecordingSafeDbService(),
+                lineEofIo,
+                tty = true,
+            ),
+        )
+        lineEofIo.assertExhausted()
+        assertTrue(lineEofIo.stdout.toString().endsWith("\n"))
+        assertEquals("Setup canceled; nothing was saved.\n", lineEofIo.stderr.toString())
+
+        // EOF on secret prompt prints newline before stderr message
+        val secretEofIo = ScriptedCliIo {
+            "Choice [1]: " answers "2"
+            secretEofAt("Connection string (hidden): ")
+        }
+        assertEquals(
+            130,
+            executeMcpCommand(
+                parseMcpArgs(arrayOf("setup")),
+                RecordingSafeDbService(),
+                secretEofIo,
+                tty = true,
+            ),
+        )
+        secretEofIo.assertExhausted()
+        assertTrue(secretEofIo.stdout.toString().endsWith("\n"))
+        assertEquals("Setup canceled; nothing was saved.\n", secretEofIo.stderr.toString())
     }
 }

@@ -644,6 +644,7 @@ private fun extractDriverProperties(
     val consumed = consumedKeys.map { it.lowercase() }.toSet()
     val properties = linkedMapOf<String, DriverProperty>()
     val warnings = mutableListOf<String>()
+    var maxPropertiesWarned = false
     pairs.forEach { (rawName, value) ->
         val name = rawName.trim()
         val normalized = name.lowercase()
@@ -659,8 +660,11 @@ private fun extractDriverProperties(
                 if (error != null) {
                     warnings += "Driver parameter '$name' was not imported: ${error.message}."
                 } else if (normalized !in properties && properties.size >= MAX_DRIVER_PROPERTIES) {
-                    warnings +=
-                        "At most $MAX_DRIVER_PROPERTIES driver parameters are allowed; extra parameters were not imported."
+                    if (!maxPropertiesWarned) {
+                        warnings +=
+                            "At most $MAX_DRIVER_PROPERTIES driver parameters are allowed; extra parameters were not imported."
+                        maxPropertiesWarned = true
+                    }
                 } else {
                     if (properties.remove(normalized) != null) {
                         warnings +=

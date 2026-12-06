@@ -34,14 +34,20 @@ Examples:
 
 Options:
   --name NAME
-  --dialect postgres|mysql|mssql|oracle|db2
+  --dialect postgres|mysql|mssql|oracle|db2 (aliases: pg, sqlserver, ...)
   --host HOST
   --port PORT
   --database NAME
   --username NAME
   --password-file /absolute/path
-  --transport disabled|encrypt-only|verify-ca|verify-identity
+  --transport disabled|encrypt-only|verify-ca|verify-identity (aliases: off, require, verify-full, ...)
   --oracle-wallet /absolute/path"""
+
+internal const val EXIT_CANCELED = 130
+
+internal class SetupCanceledException : RuntimeException("Setup canceled; nothing was saved.") {
+    override val message: String = "Setup canceled; nothing was saved."
+}
 
 internal class McpCliUsageException(message: String = MCP_USAGE) : Exception(message)
 
@@ -108,8 +114,10 @@ internal interface CliIo {
 }
 
 internal object SystemCliIo : CliIo {
+    fun isTerminal(): Boolean = System.console()?.isTerminal == true
+
     override val supportsColor: Boolean
-        get() = detectAnsiSupport(tty = System.console() != null)
+        get() = detectAnsiSupport(tty = isTerminal())
 
     override fun print(line: String) = println(line)
 
@@ -183,6 +191,9 @@ internal suspend fun executeMcpCommand(
         }
     } catch (error: CancellationException) {
         throw error
+    } catch (error: SetupCanceledException) {
+        io.printErr(error.message)
+        EXIT_CANCELED
     } catch (error: McpCliUsageException) {
         io.printErr("safe-db-mcp: ${error.message}")
         2
