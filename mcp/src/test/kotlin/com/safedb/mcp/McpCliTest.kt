@@ -716,4 +716,88 @@ class McpCliTest {
         )
         assertEquals(5432, badPortService.connections.single().port)
     }
+
+    @Test
+    fun completeFlagsWithPasswordFileRunNonInteractivelyEvenOnTty() = runBlocking {
+        withTempDir { directory ->
+            val passwordFile = writeOwnerOnlyPasswordFile(directory, "tty-file-secret")
+            val service = RecordingSafeDbService()
+            val io = BufferCliIo()
+            val command =
+                parseMcpArgs(
+                    arrayOf(
+                        "setup",
+                        "--dialect",
+                        "mysql",
+                        "--database",
+                        "app",
+                        "--username",
+                        "readonly",
+                        "--password-file",
+                        passwordFile.toString(),
+                    ),
+                )
+
+            assertEquals(0, executeMcpCommand(command, service, io, tty = true))
+            val saved = service.connections.single()
+            assertEquals(Dialect.MySql, saved.dialect)
+            assertEquals("localhost", saved.host)
+            assertEquals(3306, saved.port)
+            assertEquals("app", saved.database)
+            assertEquals("readonly", saved.username)
+            assertEquals(TransportSecurityMode.Disabled, saved.transportSecurity.mode)
+            assertEquals("tty-file-secret", service.passwords[saved.id])
+            assertTrue(io.prompts.isEmpty())
+            assertTrue(io.passwordPrompts.isEmpty())
+
+            val failingService = RecordingSafeDbService().apply { testError = "connection refused" }
+            val failingIo = BufferCliIo()
+            assertEquals(1, executeMcpCommand(command, failingService, failingIo, tty = true))
+            assertTrue(failingService.connections.isEmpty())
+            assertTrue(failingIo.prompts.isEmpty())
+            assertTrue(failingIo.stderr.toString().contains("connection refused"))
+
+            // Oracle with secure transport and no --oracle-wallet still enters interactive setup
+            val oracleService = RecordingSafeDbService()
+            val oracleIo = BufferCliIo(lines = ArrayDeque(listOf("", "", "/wallets/ora", "y")))
+            val oracleCommand =
+                parseMcpArgs(
+                    arrayOf(
+                        "setup",
+                        "--dialect",
+                        "oracle",
+                        "--host",
+                        "db.oracle.com",
+                        "--database",
+                        "FREEPDB1",
+                        "--username",
+                        "scott",
+                        "--transport",
+                        "verify-identity",
+                        "--password-file",
+                        passwordFile.toString(),
+                    ),
+                )
+            assertEquals(0, executeMcpCommand(oracleCommand, oracleService, oracleIo, tty = true))
+            assertEquals(
+                "/wallets/ora",
+                oracleService.connections.single().transportSecurity.oracleWalletLocation,
+            )
+            assertEquals("tty-file-secret", oracleService.passwords.values.single())
+        }
+    }
+
+    @Test
+    fun invalidPasswordFileOnTtyFailsFastBeforeAnyPrompts() = runBlocking {
+        val service = RecordingSafeDbService()
+        val io = BufferCliIo()
+        val command = parseMcpArgs(arrayOf("setup", "--password-file", "relative/bad.pw"))
+
+        assertEquals(2, executeMcpCommand(command, service, io, tty = true))
+        assertTrue(io.prompts.isEmpty())
+        assertTrue(io.passwordPrompts.isEmpty())
+        assertEquals("", io.stdout.toString())
+        assertTrue(io.stderr.toString().contains("must be absolute"))
+        assertTrue(service.connections.isEmpty())
+    }
 }

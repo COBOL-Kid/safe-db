@@ -128,7 +128,12 @@ internal object SystemCliIo : CliIo {
     override fun readPassword(prompt: String): String? {
         val console = System.console()
         if (console != null) {
-            return console.readPassword("%s", prompt)?.concatToString()
+            val chars = console.readPassword("%s", prompt) ?: return null
+            return try {
+                chars.concatToString()
+            } finally {
+                chars.fill('\u0000')
+            }
         }
         System.out.print(prompt)
         System.out.flush()

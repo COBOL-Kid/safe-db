@@ -182,9 +182,22 @@ internal fun ConnectionAddFlags.hasNoConnectionFields(): Boolean =
         port == null &&
         database == null &&
         username == null &&
-        name == null &&
         transport == null &&
         oracleWallet == null
+
+internal fun ConnectionAddFlags.isCompleteForNonInteractive(
+    dialect: Dialect?,
+    transport: TransportSecurityMode?,
+): Boolean {
+    if (passwordFile == null || dialect == null) return false
+    if (database.isNullOrBlank() || username.isNullOrBlank()) return false
+    val effectiveHost = host?.trim()?.takeIf { it.isNotEmpty() } ?: "localhost"
+    val effectiveTransport =
+        transport ?: transportPresetForLocation(inferLocation(effectiveHost)).mode
+    return dialect != Dialect.Oracle ||
+        effectiveTransport == TransportSecurityMode.Disabled ||
+        !oracleWallet.isNullOrBlank()
+}
 
 internal fun ConnectionAddFlags.hasAllNonPasswordFields(
     dialect: Dialect,
@@ -223,7 +236,7 @@ internal suspend fun addConnection(
         flags.name?.let {
             it.trim().ifEmpty { throw McpCliUsageException("Invalid --name: cannot be blank") }
         }
-    if (!tty) {
+    if (!tty || flags.isCompleteForNonInteractive(flagDialect, flagTransport)) {
         return addConnectionNonInteractive(
             flags = flags,
             flagDialect = flagDialect,
@@ -233,11 +246,13 @@ internal suspend fun addConnection(
             io = io,
         )
     }
+    val flagPassword = flags.passwordFile?.let(::readPasswordFromFile)
     return runInteractiveSetup(
         flags = flags,
         flagDialect = flagDialect,
         flagTransport = flagTransport,
         flagName = flagName,
+        flagPassword = flagPassword,
         service = service,
         io = io,
         sharesDesktopStore = sharesDesktopStore,

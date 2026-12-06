@@ -105,7 +105,7 @@ internal fun sanitizeOracleInput(raw: String): String {
     val rest = raw.substring(prefix.length)
     if (rest.startsWith("@")) return sanitizeSensitiveQueryProperties(raw)
 
-    val atIndex = findOracleAuthSeparator(rest)
+    val atIndex = findOracleAuthSeparator(rest, hasOraclePrefix = prefix.isNotEmpty())
     if (atIndex < 0) return sanitizeSensitiveQueryProperties(raw)
 
     val auth = rest.substring(0, atIndex)
@@ -135,10 +135,5 @@ private fun sanitizeSensitiveQueryProperties(raw: String): String {
         fragment
 }
 
-internal fun findOracleAuthSeparator(rest: String): Int {
-    // Stop before query/fragment delimiters so `@` in parameter values (e.g. wallet paths) is
-    // ignored, then take the final `@` because an unescaped password may contain `@`.
-    val queryStart = rest.indexOfAny(QUERY_OR_FRAGMENT_CHARS)
-    val authAndConnect = if (queryStart < 0) rest else rest.substring(0, queryStart)
-    return authAndConnect.lastIndexOf('@')
-}
+internal fun findOracleAuthSeparator(rest: String, hasOraclePrefix: Boolean = true): Int =
+    findBestEffortOracleAuthSeparator(rest, hasOraclePrefix)

@@ -1047,4 +1047,57 @@ class ParseConnectionStringTest {
     fun decodeComponentIgnoresNonAsciiHexDigits() {
         assertEquals("%\u0661\u0660", decodeComponent("%\u0661\u0660"))
     }
+
+    @Test
+    fun malformedDb2PropertyDoesNotLeakSecretTextInErrorMessage() {
+        val error =
+            assertFailsWith<ConnectionStringParseError> {
+                parseConnectionString(
+                    "jdbc:db2://db.example.com:50000/app:user=u;password:TopSecret;",
+                )
+            }
+        assertTrue(error.message!!.contains("malformed property"))
+        assertFalse(error.message!!.contains("TopSecret"))
+    }
+
+    @Test
+    fun parsesOracleMarkerlessAndEasyConnectPasswordsContainingQueryAndFragmentDelimiters() {
+        val markerlessQuery =
+            parseConnectionString("jdbc:oracle:thin:scott/p?123@localhost:1521/FREEPDB1")
+        assertEquals("scott", markerlessQuery.username)
+        assertEquals("p?123", markerlessQuery.password)
+        assertEquals("localhost", markerlessQuery.host)
+        assertEquals(1521, markerlessQuery.port)
+        assertEquals("FREEPDB1", markerlessQuery.database)
+        assertEquals("jdbc:oracle:thin:@localhost:1521/FREEPDB1", markerlessQuery.sanitizedInput)
+
+        val markerlessHashWithWallet =
+            parseConnectionString(
+                "jdbc:oracle:thin:scott/p#123@localhost:1521/FREEPDB1?wallet_location=/wallets/team@example",
+            )
+        assertEquals("scott", markerlessHashWithWallet.username)
+        assertEquals("p#123", markerlessHashWithWallet.password)
+        assertEquals("localhost", markerlessHashWithWallet.host)
+        assertEquals("FREEPDB1", markerlessHashWithWallet.database)
+        assertEquals(
+            "jdbc:oracle:thin:@localhost:1521/FREEPDB1?wallet_location=/wallets/team@example",
+            markerlessHashWithWallet.sanitizedInput,
+        )
+
+        val slashSlashQuery =
+            parseConnectionString("jdbc:oracle:thin:scott/p?123@//localhost:1521/FREEPDB1")
+        assertEquals("scott", slashSlashQuery.username)
+        assertEquals("p?123", slashSlashQuery.password)
+        assertEquals("localhost", slashSlashQuery.host)
+        assertEquals("FREEPDB1", slashSlashQuery.database)
+        assertEquals("jdbc:oracle:thin:@//localhost:1521/FREEPDB1", slashSlashQuery.sanitizedInput)
+    }
+
+    @Test
+    fun capsImportedDriverPropertiesAtMaxWithWarning() {
+        val params = (1..52).joinToString("&") { "customParam$it=value$it" }
+        val parsed = parseConnectionString("postgresql://u@db.example.com:5432/app?$params")
+        assertEquals(50, parsed.driverProperties.size)
+        assertTrue(parsed.warnings.any { "At most 50 driver parameters are allowed" in it })
+    }
 }

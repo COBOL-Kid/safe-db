@@ -51,6 +51,7 @@ internal suspend fun runInteractiveSetup(
     flagDialect: Dialect?,
     flagTransport: TransportSecurityMode?,
     flagName: String?,
+    flagPassword: String? = flags.passwordFile?.let(::readPasswordFromFile),
     service: SafeDbService,
     io: CliIo,
     sharesDesktopStore: Boolean,
@@ -67,8 +68,8 @@ internal suspend fun runInteractiveSetup(
             when (promptSetupEntryMode(io, style)) {
                 SetupEntryMode.Paste ->
                     promptPasteConnectionString(
-                        flags = flags,
                         flagName = flagName,
+                        flagPassword = flagPassword,
                         existingConnections = existingConnections,
                         io = io,
                         style = style,
@@ -78,6 +79,7 @@ internal suspend fun runInteractiveSetup(
                             flagDialect = flagDialect,
                             flagTransport = flagTransport,
                             flagName = flagName,
+                            flagPassword = flagPassword,
                             existingConnections = existingConnections,
                             io = io,
                             style = style,
@@ -88,6 +90,7 @@ internal suspend fun runInteractiveSetup(
                         flagDialect = flagDialect,
                         flagTransport = flagTransport,
                         flagName = flagName,
+                        flagPassword = flagPassword,
                         existingConnections = existingConnections,
                         io = io,
                         style = style,
@@ -99,6 +102,7 @@ internal suspend fun runInteractiveSetup(
                 flagDialect = flagDialect,
                 flagTransport = flagTransport,
                 flagName = flagName,
+                flagPassword = flagPassword,
                 existingConnections = existingConnections,
                 io = io,
                 style = style,
@@ -112,7 +116,7 @@ internal suspend fun runInteractiveSetup(
     while (true) {
         if (showReview) {
             printReviewSummary(draft, io, style)
-            if (promptReviewAction(draft, existingConnections, io, style)) {
+            if (promptReviewAction(draft, service.listConnections(), io, style)) {
                 showReview = true
                 continue
             }
@@ -120,6 +124,25 @@ internal suspend fun runInteractiveSetup(
 
         val def = buildConnectionDef(draft)
         def.validate().getOrThrow()
+
+        val latestConnections = service.listConnections()
+        if (latestConnections.any { it.name.trim().equals(def.name, ignoreCase = true) }) {
+            io.print(
+                style.error(
+                    "A connection named '${def.name}' already exists. Choose a different name.",
+                ),
+            )
+            draft.name =
+                promptConnectionName(
+                    database = draft.database,
+                    host = draft.host,
+                    existingConnections = latestConnections,
+                    io = io,
+                    style = style,
+                )
+            showReview = true
+            continue
+        }
 
         io.print("")
         io.print(style.dim("Testing connection to ${def.host}:${def.port}..."))
@@ -138,7 +161,7 @@ internal suspend fun runInteractiveSetup(
             io.print(style.dim(failureTip(message, draft.dialect)))
             when (promptFailureAction(io, style)) {
                 FailureAction.EditAndRetry -> {
-                    promptEditField(draft, existingConnections, io, style)
+                    promptEditField(draft, service.listConnections(), io, style)
                     showReview = true
                 }
                 FailureAction.RetrySame -> {
@@ -193,8 +216,8 @@ private fun promptSetupEntryMode(io: CliIo, style: CliStyle): SetupEntryMode {
 }
 
 private fun promptPasteConnectionString(
-    flags: ConnectionAddFlags,
     flagName: String?,
+    flagPassword: String?,
     existingConnections: List<ConnectionDef>,
     io: CliIo,
     style: CliStyle,
@@ -267,11 +290,11 @@ private fun promptPasteConnectionString(
             io.print("  Wallet:    ${walletFromUrl ?: "(not set — will prompt)"}")
         }
         if (parsed.driverProperties.isNotEmpty()) {
-            io.print("  Params:    ${parsed.driverProperties.size} preserved from URL")
+            io.print("  Params:    ${formatPreservedParamsSummary(parsed.driverProperties)}")
         }
         val passwordStatus =
             when {
-                flags.passwordFile != null -> "(will read from --password-file)"
+                flagPassword != null -> "(will read from --password-file)"
                 parsed.password != null -> "(provided in connection string)"
                 else -> "(not in connection string — will prompt)"
             }
@@ -307,8 +330,7 @@ private fun promptPasteConnectionString(
         val parsedPassword = parsed.password
         val (password, passwordSource) =
             when {
-                flags.passwordFile != null ->
-                    readPasswordFromFile(flags.passwordFile) to PasswordSource.PasswordFile
+                flagPassword != null -> flagPassword to PasswordSource.PasswordFile
                 parsedPassword != null -> parsedPassword to PasswordSource.ConnectionString
                 else -> promptPassword(io)
             }
@@ -334,6 +356,7 @@ private fun promptGuidedSetup(
     flagDialect: Dialect?,
     flagTransport: TransportSecurityMode?,
     flagName: String?,
+    flagPassword: String?,
     existingConnections: List<ConnectionDef>,
     io: CliIo,
     style: CliStyle,
@@ -378,7 +401,9 @@ private fun promptGuidedSetup(
             transportCompatibilityWarning(dialect, flagTransport)?.let {
                 io.print(style.warn("Note: $it"))
             }
-            flagTransport
+            val normalized = normalizedTransportMode(dialect, flagTransport)
+            warnRemoteDisabledIfNeeded(normalized, host, io, style)
+            normalized
         } else {
             promptTransport(
                 dialect = dialect,
@@ -397,8 +422,8 @@ private fun promptGuidedSetup(
         }
 
     val (password, passwordSource) =
-        if (flags.passwordFile != null) {
-            readPasswordFromFile(flags.passwordFile) to PasswordSource.PasswordFile
+        if (flagPassword != null) {
+            flagPassword to PasswordSource.PasswordFile
         } else {
             promptPassword(io)
         }
@@ -417,7 +442,11 @@ private fun promptGuidedSetup(
     )
 }
 
-private fun promptDialect(io: CliIo, style: CliStyle): Dialect {
+private fun promptDialect(
+    io: CliIo,
+    style: CliStyle,
+    defaultDialect: Dialect? = null,
+): Dialect {
     io.print("")
     io.print(style.bold("Database type:"))
     DIALECTS.forEachIndexed { index, info ->
@@ -425,8 +454,17 @@ private fun promptDialect(io: CliIo, style: CliStyle): Dialect {
         val meta = "(${dialectFlag(info.value)}, default port ${info.defaultPort})"
         io.print("  ${style.accent(num)} ${info.label.padEnd(11)} ${style.dim(meta)}")
     }
+    val prompt =
+        if (defaultDialect != null) {
+            "Dialect [1-${DIALECTS.size} or name, default ${dialectFlag(defaultDialect)}]: "
+        } else {
+            "Dialect [1-${DIALECTS.size} or name]: "
+        }
     while (true) {
-        val raw = readLineOrCancel("Dialect [1-${DIALECTS.size} or name]: ", io)
+        val raw = readLineOrCancel(prompt, io)
+        if (defaultDialect != null && raw.trim().isEmpty()) {
+            return defaultDialect
+        }
         val parsed = parseInteractiveDialect(raw)
         if (parsed != null) {
             io.print(style.dim("  -> ${parsed.displayName()}"))
@@ -477,7 +515,12 @@ private fun promptPort(
     }
 }
 
-private fun promptDatabase(dialect: Dialect, io: CliIo, style: CliStyle): String {
+private fun promptDatabase(
+    dialect: Dialect,
+    io: CliIo,
+    style: CliStyle,
+    defaultDatabase: String? = null,
+): String {
     io.print("")
     val (label, hint) =
         when (dialect) {
@@ -489,24 +532,32 @@ private fun promptDatabase(dialect: Dialect, io: CliIo, style: CliStyle): String
             Dialect.Db2 -> "Database" to "Db2 database or z/OS location name, e.g. SAFEDB"
         }
     io.print(style.bold(label) + style.dim(" ($hint)"))
+    val prompt = if (defaultDatabase != null) "$label [$defaultDatabase]: " else "$label: "
     while (true) {
-        val raw = readLineOrCancel("$label: ", io).trim()
-        if (raw.isEmpty()) {
+        val raw = readLineOrCancel(prompt, io).trim()
+        val candidate = raw.ifEmpty { defaultDatabase.orEmpty() }
+        if (candidate.isEmpty()) {
             io.print(style.error("$label is required."))
             continue
         }
-        val error = validateDatabaseField(dialect, raw)
-        if (error == null) return raw
+        val error = validateDatabaseField(dialect, candidate)
+        if (error == null) return candidate
         io.print(style.error(error))
     }
 }
 
-private fun promptUsername(io: CliIo, style: CliStyle): String {
+private fun promptUsername(
+    io: CliIo,
+    style: CliStyle,
+    defaultUsername: String? = null,
+): String {
     io.print("")
     io.print(style.bold("Username") + style.dim(" (prefer a read-only database user)"))
+    val prompt = if (defaultUsername != null) "Username [$defaultUsername]: " else "Username: "
     while (true) {
-        val raw = readLineOrCancel("Username: ", io).trim()
-        if (raw.isNotEmpty()) return raw
+        val raw = readLineOrCancel(prompt, io).trim()
+        val candidate = raw.ifEmpty { defaultUsername.orEmpty() }
+        if (candidate.isNotEmpty()) return candidate
         io.print(style.error("Username is required."))
     }
 }
@@ -517,10 +568,13 @@ private fun promptConnectionName(
     existingConnections: List<ConnectionDef>,
     io: CliIo,
     style: CliStyle,
+    currentName: String? = null,
 ): String {
-    val suggested = suggestUniqueName(database, host, existingConnections)
+    val suggested =
+        currentName?.trim()?.takeIf { it.isNotEmpty() }
+            ?: suggestUniqueName(database, host, existingConnections)
     val takenNote =
-        if (!suggested.equals(database.trim(), ignoreCase = true)) {
+        if (currentName == null && !suggested.equals(database.trim(), ignoreCase = true)) {
             "; '${database.trim()}' is already in use"
         } else {
             ""
@@ -625,15 +679,23 @@ private fun warnRemoteDisabledIfNeeded(
     }
 }
 
-private fun promptOracleWallet(io: CliIo, style: CliStyle): String {
+private fun promptOracleWallet(
+    io: CliIo,
+    style: CliStyle,
+    defaultWallet: String? = null,
+): String {
     io.print("")
     io.print(
         style.bold("Oracle wallet") +
             style.dim(" (absolute path to wallet directory, e.g. /path/to/wallet)"),
     )
+    val trimmedDefault = defaultWallet?.trim()?.takeIf { it.isNotEmpty() }
+    val prompt =
+        if (trimmedDefault != null) "Oracle wallet [$trimmedDefault]: " else "Oracle wallet: "
     while (true) {
-        val raw = readLineOrCancel("Oracle wallet: ", io).trim()
-        if (raw.isNotEmpty()) return raw
+        val raw = readLineOrCancel(prompt, io).trim()
+        val candidate = raw.ifEmpty { trimmedDefault.orEmpty() }
+        if (candidate.isNotEmpty()) return candidate
         io.print(style.error("Oracle wallet location is required when TCPS is enabled."))
     }
 }
@@ -659,7 +721,7 @@ private fun printReviewSummary(draft: SetupDraft, io: CliIo, style: CliStyle) {
         io.print("  Wallet:    ${draft.oracleWallet.orEmpty()}")
     }
     if (draft.driverProperties.isNotEmpty()) {
-        io.print("  Params:    ${draft.driverProperties.size} preserved from URL")
+        io.print("  Params:    ${formatPreservedParamsSummary(draft.driverProperties)}")
     }
     io.print("  Password:  ${passwordSourceLabel(draft.passwordSource)}")
 }
@@ -731,6 +793,7 @@ private fun promptEditField(
 ) {
     val showWallet =
         draft.dialect == Dialect.Oracle && draft.transport != TransportSecurityMode.Disabled
+    val showClearParams = draft.driverProperties.isNotEmpty()
     io.print("")
     io.print(style.bold("Edit which field?"))
     io.print("  ${style.accent("1)")} Dialect   ${style.dim("(${draft.dialect.displayName()})")}")
@@ -750,6 +813,11 @@ private fun promptEditField(
     if (showWallet) {
         io.print(
             "  ${style.accent("9)")} Oracle wallet ${style.dim("(${draft.oracleWallet.orEmpty()})")}",
+        )
+    }
+    if (showClearParams) {
+        io.print(
+            "  ${style.accent("c)")} Clear URL parameters ${style.dim("(${draft.driverProperties.size})")}",
         )
     }
     io.print("  ${style.accent("0)")} Done")
@@ -787,13 +855,14 @@ private fun promptEditField(
             "database",
             "service",
             "service name" -> {
-                draft.database = promptDatabase(draft.dialect, io, style)
+                draft.database =
+                    promptDatabase(draft.dialect, io, style, defaultDatabase = draft.database)
                 return
             }
             "5",
             "username",
             "user" -> {
-                draft.username = promptUsername(io, style)
+                draft.username = promptUsername(io, style, defaultUsername = draft.username)
                 return
             }
             "6",
@@ -805,6 +874,7 @@ private fun promptEditField(
                         existingConnections = existingConnections,
                         io = io,
                         style = style,
+                        currentName = draft.name,
                     )
                 return
             }
@@ -846,7 +916,20 @@ private fun promptEditField(
                 if (!showWallet) {
                     io.print(style.warn("Choose a field number or 0 to return."))
                 } else {
-                    draft.oracleWallet = promptOracleWallet(io, style)
+                    draft.oracleWallet =
+                        promptOracleWallet(io, style, defaultWallet = draft.oracleWallet)
+                    return
+                }
+            }
+            "c",
+            "clear",
+            "params",
+            "parameters" -> {
+                if (!showClearParams) {
+                    io.print(style.warn("Choose a field number or 0 to return."))
+                } else {
+                    draft.driverProperties = emptyList()
+                    io.print(style.dim("Cleared URL driver parameters."))
                     return
                 }
             }
@@ -857,7 +940,7 @@ private fun promptEditField(
 
 private fun editDialect(draft: SetupDraft, io: CliIo, style: CliStyle) {
     val previousDialect = draft.dialect
-    val nextDialect = promptDialect(io, style)
+    val nextDialect = promptDialect(io, style, defaultDialect = previousDialect)
     if (nextDialect == previousDialect) return
 
     val previousDefaultPort = defaultPortFor(previousDialect)
@@ -1057,6 +1140,17 @@ private fun transportDisplay(dialect: Dialect, mode: TransportSecurityMode): Str
     val label = transportOptionsFor(dialect).firstOrNull { it.value == displayed }?.label
     val flag = transportFlag(mode)
     return if (label != null) "$flag ($label)" else flag
+}
+
+internal fun formatPreservedParamsSummary(properties: List<DriverProperty>): String {
+    val names = properties.map { it.name }
+    val preview =
+        if (names.size <= 5) {
+            names.joinToString(", ")
+        } else {
+            names.take(5).joinToString(", ") + ", +${names.size - 5} more"
+        }
+    return "${properties.size} preserved from URL ($preview)"
 }
 
 private fun passwordSourceLabel(source: PasswordSource): String =

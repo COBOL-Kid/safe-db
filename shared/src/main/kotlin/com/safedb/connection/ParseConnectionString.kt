@@ -3,6 +3,7 @@ package com.safedb.connection
 import com.safedb.adapter.jdbcAuthority
 import com.safedb.model.Dialect
 import com.safedb.model.DriverProperty
+import com.safedb.model.MAX_DRIVER_PROPERTIES
 import com.safedb.model.TransportSecurity
 import com.safedb.model.TransportSecurityMode
 import com.safedb.model.isReservedDriverPropertyName
@@ -297,9 +298,7 @@ private fun parseDb2Jdbc(raw: String): ParsedConnection {
         remainder.removePrefix(":").split(';').filter(String::isNotEmpty).map { segment ->
             val eqIndex = segment.indexOf('=')
             if (eqIndex < 0) {
-                throw ConnectionStringParseError(
-                    "Db2 connection string has a malformed property '$segment'.",
-                )
+                throw ConnectionStringParseError("Db2 connection string has a malformed property.")
             }
             segment.substring(0, eqIndex).trim() to segment.substring(eqIndex + 1)
         }
@@ -391,7 +390,11 @@ private fun parseOracle(raw: String): ParsedConnection {
     var password: String? = null
 
     if (!rest.startsWith("@")) {
-        val atIndex = findOracleAuthSeparator(rest)
+        val atIndex =
+            findOracleAuthSeparator(
+                rest,
+                hasOraclePrefix = matchesPrefix(raw, "^jdbc:oracle:thin:"),
+            )
         if (atIndex > -1) {
             val auth = rest.substring(0, atIndex)
             rest = rest.substring(atIndex)
@@ -655,6 +658,9 @@ private fun extractDriverProperties(
                 val error = validateDriverProperties(dialect, listOf(property)).exceptionOrNull()
                 if (error != null) {
                     warnings += "Driver parameter '$name' was not imported: ${error.message}."
+                } else if (normalized !in properties && properties.size >= MAX_DRIVER_PROPERTIES) {
+                    warnings +=
+                        "At most $MAX_DRIVER_PROPERTIES driver parameters are allowed; extra parameters were not imported."
                 } else {
                     if (properties.remove(normalized) != null) {
                         warnings +=
