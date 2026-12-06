@@ -131,7 +131,7 @@ internal object SystemCliIo : CliIo {
         if (console != null) {
             return console.readLine("%s", prompt)
         }
-        System.out.print(prompt)
+        kotlin.io.print(prompt)
         System.out.flush()
         return readlnOrNull()
     }
@@ -146,19 +146,61 @@ internal object SystemCliIo : CliIo {
                 chars.fill('\u0000')
             }
         }
-        System.out.print(prompt)
+        kotlin.io.print(prompt)
         System.out.flush()
         return readlnOrNull()
     }
 }
 
+private val HELP_FLAGS = setOf("--help", "-h")
+
+internal fun isHelpFlag(arg: String): Boolean = arg in HELP_FLAGS
+
+internal fun hasHelpFlag(args: Array<String>, fromIndex: Int = 1): Boolean =
+    (fromIndex until args.size).any { isHelpFlag(args[it]) }
+
+internal fun flagTokenStep(
+    args: List<String>,
+    index: Int,
+    valueFlags: Set<String>,
+    knownFlags: Set<String>,
+): Int {
+    val arg = args[index]
+    return if (
+        arg in valueFlags &&
+            index + 1 < args.size &&
+            args[index + 1].isNotEmpty() &&
+            args[index + 1].substringBefore('=') !in knownFlags
+    ) {
+        2
+    } else {
+        1
+    }
+}
+
+internal fun hasFlagPositionHelp(
+    args: Array<String>,
+    fromIndex: Int,
+    valueFlags: Set<String>,
+    knownFlags: Set<String>,
+): Boolean {
+    val list = args.asList()
+    var index = fromIndex
+    while (index < list.size) {
+        if (isHelpFlag(list[index])) return true
+        index += flagTokenStep(list, index, valueFlags, knownFlags)
+    }
+    return false
+}
+
+internal fun Throwable.cliErrorMessage(): String =
+    message?.takeIf { it.isNotBlank() } ?: javaClass.name
+
 internal fun parseMcpArgs(args: Array<String>): McpCommand {
     if (args.isEmpty()) return McpCommand.Stdio
-    if (args.size == 1 && (args[0] == "--help" || args[0] == "-h" || args[0] == "help")) {
-        return McpCommand.Help
-    }
+    if (args[0] == "help" || isHelpFlag(args[0])) return McpCommand.Help
     return when (args[0]) {
-        "setup" -> McpCommand.ConnectionsAdd(parseAddFlags(args.drop(1)))
+        "setup" -> parseAddCommand(args.drop(1))
         "connections" -> parseConnectionsCommand(args)
         "settings" -> parseSettingsCommand(args)
         "recipes" -> parseRecipesCommand(args)
@@ -206,7 +248,7 @@ internal suspend fun executeMcpCommand(
         io.printErr("safe-db-mcp: ${error.message}")
         2
     } catch (error: Exception) {
-        io.printErr("safe-db-mcp: ${error.message}")
+        io.printErr("safe-db-mcp: ${error.cliErrorMessage()}")
         1
     }
 
@@ -217,8 +259,16 @@ internal fun splitFlag(
 ): Pair<Pair<String, String>, Int> {
     val arg = args[index]
     val equals = arg.indexOf('=')
+    val flag = if (equals > 0) arg.substring(0, equals) else arg
+    if (equals > 0 && flag in HELP_FLAGS) {
+        throw McpCliUsageException("Option $flag does not take a value")
+    }
+    if (knownFlags.isNotEmpty() && flag !in knownFlags) {
+        throw McpCliUsageException(
+            if (flag.startsWith("-")) "Unknown option: $flag" else MCP_USAGE,
+        )
+    }
     if (equals > 0) {
-        val flag = arg.substring(0, equals)
         val value = arg.substring(equals + 1)
         if (value.isEmpty()) throw McpCliUsageException("Missing value for $flag")
         return (flag to value) to 1

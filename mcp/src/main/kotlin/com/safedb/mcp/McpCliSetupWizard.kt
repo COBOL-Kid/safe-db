@@ -1,9 +1,11 @@
 package com.safedb.mcp
 
 import com.safedb.connection.ConnectionStringParseError
+import com.safedb.connection.ConnectionUiSurface
 import com.safedb.connection.DIALECTS
 import com.safedb.connection.defaultPortFor
 import com.safedb.connection.displayedTransportMode
+import com.safedb.connection.formatHostPort
 import com.safedb.connection.inferLocation
 import com.safedb.connection.isLocalHost
 import com.safedb.connection.normalizedTransportMode
@@ -23,6 +25,12 @@ import kotlinx.coroutines.CancellationException
 private enum class SetupEntryMode {
     Guided,
     Paste,
+}
+
+private enum class ReviewAction {
+    TestAndSave,
+    Edit,
+    Cancel,
 }
 
 private enum class FailureAction {
@@ -87,9 +95,14 @@ private suspend fun reviewTestAndSave(
     while (true) {
         if (showReview) {
             printReviewSummary(draft, p)
-            if (promptReviewAction(draft, fetchConnections, p)) {
-                showReview = true
-                continue
+            when (promptReviewAction(p)) {
+                ReviewAction.TestAndSave -> Unit
+                ReviewAction.Edit -> {
+                    promptEditField(draft, fetchConnections, p)
+                    showReview = true
+                    continue
+                }
+                ReviewAction.Cancel -> throw SetupCanceledException()
             }
         }
 
@@ -109,7 +122,7 @@ private suspend fun reviewTestAndSave(
         }
 
         p.say("")
-        p.say(p.style.dim("Testing connection to ${def.host}:${def.port}..."))
+        p.say(p.style.dim("Testing connection to ${formatHostPort(def.host, def.port)}..."))
         val testError =
             try {
                 service.testConnection(def, draft.password)
@@ -120,9 +133,9 @@ private suspend fun reviewTestAndSave(
                 error
             }
         if (testError != null) {
-            val message = testError.message ?: testError.toString()
+            val message = testError.cliErrorMessage()
             p.error("Connection test failed: $message")
-            p.say(p.style.dim(failureTip(message, draft.dialect, draft.transport)))
+            p.say(p.style.dim(failureTip(testError, draft.dialect, draft.transport)))
             when (promptFailureAction(p)) {
                 FailureAction.EditAndRetry -> {
                     promptEditField(draft, fetchConnections, p)
@@ -211,12 +224,10 @@ private fun promptPasteDraft(
         }
         val parsed =
             try {
-                parseConnectionString(raw)
+                parseConnectionString(raw, ConnectionUiSurface.McpCli)
             } catch (error: ConnectionStringParseError) {
                 p.error(error.message ?: "Could not parse connection string.")
                 continue
-            } catch (error: CancellationException) {
-                throw error
             } catch (_: Exception) {
                 p.error("Could not parse connection string.")
                 continue
@@ -229,7 +240,13 @@ private fun promptPasteDraft(
             continue
         }
         val dbError =
-            validateConnectionDatabase(parsed.dialect, parsed.database).exceptionOrNull()?.message
+            validateConnectionDatabase(
+                    parsed.dialect,
+                    parsed.database,
+                    fieldLabel = databaseFieldName(parsed.dialect),
+                )
+                .exceptionOrNull()
+                ?.message
         if (dbError != null) {
             p.error(dbError)
             continue
@@ -237,7 +254,11 @@ private fun promptPasteDraft(
 
         val normalizedMode = normalizedTransportMode(parsed.dialect, parsed.transportSecurity.mode)
         val compatWarning =
-            transportCompatibilityWarning(parsed.dialect, parsed.transportSecurity.mode)
+            transportCompatibilityWarning(
+                parsed.dialect,
+                parsed.transportSecurity.mode,
+                ConnectionUiSurface.McpCli,
+            )
         val walletFromUrl =
             parsed.transportSecurity.oracleWalletLocation?.trim()?.takeIf { it.isNotEmpty() }
 
@@ -253,9 +274,7 @@ private fun promptPasteDraft(
 
         val username = parsed.username.ifBlank { promptUsername(p) }
         val wallet =
-            if (
-                parsed.dialect == Dialect.Oracle && normalizedMode != TransportSecurityMode.Disabled
-            ) {
+            if (requiresOracleWallet(parsed.dialect, normalizedMode)) {
                 walletFromUrl ?: promptOracleWallet(p)
             } else {
                 null
@@ -272,7 +291,10 @@ private fun promptPasteDraft(
         val (password, passwordSource) =
             when {
                 flagPassword != null -> flagPassword to PasswordSource.PasswordFile
-                parsedPassword != null -> parsedPassword to PasswordSource.ConnectionString
+                parsedPassword != null ->
+                    parsedPassword to
+                        if (parsedPassword.isEmpty()) PasswordSource.Empty
+                        else PasswordSource.ConnectionString
                 else -> promptPassword(p)
             }
 
@@ -306,8 +328,7 @@ private fun promptGuidedDraft(
     }
 
     val host = prefill.host ?: if (askOptional) promptHost(dialect, "localhost", p) else "localhost"
-    val defaultPort = defaultPortFor(dialect)
-    val port = prefill.port ?: if (askOptional) promptPort(dialect, defaultPort, p) else defaultPort
+    val port = prefill.port ?: if (askOptional) promptPort(dialect, p) else defaultPortFor(dialect)
     val database = prefill.database ?: promptDatabase(dialect, p)
     val username = prefill.username ?: promptUsername(p)
     val name =
@@ -321,9 +342,12 @@ private fun promptGuidedDraft(
     val transport =
         when {
             prefill.rawTransport != null -> {
-                transportCompatibilityWarning(dialect, prefill.rawTransport)?.let {
-                    p.warn("Note: $it")
-                }
+                transportCompatibilityWarning(
+                        dialect,
+                        prefill.rawTransport,
+                        ConnectionUiSurface.McpCli,
+                    )
+                    ?.let { p.warn("Note: $it") }
                 val normalized = normalizedTransportMode(dialect, prefill.rawTransport)
                 warnRemoteDisabledIfNeeded(normalized, host, p)
                 normalized
@@ -333,7 +357,7 @@ private fun promptGuidedDraft(
         }
 
     val wallet =
-        if (dialect == Dialect.Oracle && transport != TransportSecurityMode.Disabled) {
+        if (requiresOracleWallet(dialect, transport)) {
             prefill.oracleWallet ?: promptOracleWallet(p)
         } else {
             if (prefill.oracleWallet != null) {
@@ -399,12 +423,16 @@ private fun promptHost(dialect: Dialect, defaultHost: String, p: Prompter): Stri
     }
 }
 
-private fun promptPort(dialect: Dialect, defaultPort: Int, p: Prompter): Int {
-    p.section("Port", "${dialect.displayName()} default: $defaultPort")
-    return p.ask("Port [$defaultPort]: ") { raw ->
+private fun promptPort(
+    dialect: Dialect,
+    p: Prompter,
+    currentPort: Int = defaultPortFor(dialect),
+): Int {
+    p.section("Port", "${dialect.displayName()} default: ${defaultPortFor(dialect)}")
+    return p.ask("Port [$currentPort]: ") { raw ->
         val trimmed = raw.trim()
         if (trimmed.isEmpty()) {
-            Result.success(defaultPort)
+            Result.success(currentPort)
         } else {
             val parsed = trimmed.toIntOrNull()?.takeIf { it in 1..65535 }
             if (parsed != null) {
@@ -434,7 +462,7 @@ private fun promptDatabase(
         }
     p.section(label, hint)
     return p.askString(label, default = defaultDatabase, requiredMessage = "$label is required.") {
-        validateConnectionDatabase(dialect, it).exceptionOrNull()?.message
+        validateConnectionDatabase(dialect, it, fieldLabel = label).exceptionOrNull()?.message
     }
 }
 
@@ -483,8 +511,8 @@ private fun promptTransport(
     val hostRecommended = transportPresetForLocation(inferLocation(host)).mode
     val preferredMode = defaultMode?.let { normalizedTransportMode(dialect, it) } ?: hostRecommended
     val options = transportOptionsFor(dialect)
-    val defaultIndex = options.indexOfFirst { it.value == preferredMode } + 1
-    val defaultOption = options[defaultIndex - 1]
+    val defaultIndex = options.indexOfFirst { it.value == preferredMode }
+    val defaultOption = options[defaultIndex]
     val hostNote =
         if (local) {
             if (defaultMode == null) "local host: disabled default"
@@ -510,13 +538,14 @@ private fun promptTransport(
     val selected =
         p.menu(
             prompt =
-                "Transport [1-${options.size} or name, default $defaultIndex (${transportFlag(defaultOption.value)})]: ",
+                "Transport [1-${options.size} or name, default ${defaultIndex + 1} (${transportFlag(defaultOption.value)})]: ",
             options = options.map { MenuOption(it.value) },
             default = defaultOption.value,
             invalidMessage = "Choose 1–${options.size} or one of: $validFlags.",
             parseExtra = { raw ->
                 parseTransportName(raw)?.let { parsed ->
-                    transportCompatibilityWarning(dialect, parsed)?.let { p.warn("Note: $it") }
+                    transportCompatibilityWarning(dialect, parsed, ConnectionUiSurface.McpCli)
+                        ?.let { p.warn("Note: $it") }
                     normalizedTransportMode(dialect, parsed)
                 }
             },
@@ -559,11 +588,11 @@ private fun printReviewSummary(draft: SetupDraft, p: Prompter) {
     p.say(p.style.bold("Review connection:"))
     p.say("  Name:      ${draft.name}")
     p.say("  Dialect:   ${draft.dialect.displayName()}")
-    p.say("  Host:      ${draft.host}:${draft.port}")
-    p.say("  ${databaseFieldLabel(draft.dialect).padEnd(10)} ${draft.database}")
+    p.say("  Host:      ${formatHostPort(draft.host, draft.port)}")
+    p.say("  ${"${databaseFieldName(draft.dialect)}:".padEnd(10)} ${draft.database}")
     p.say("  Username:  ${draft.username}")
     p.say("  Transport: ${transportDisplay(draft.dialect, draft.transport)}")
-    if (draft.dialect == Dialect.Oracle && draft.transport != TransportSecurityMode.Disabled) {
+    if (draft.requiresOracleWallet) {
         p.say("  Wallet:    ${draft.oracleWallet.orEmpty()}")
     }
     if (draft.driverProperties.isNotEmpty()) {
@@ -572,25 +601,18 @@ private fun printReviewSummary(draft: SetupDraft, p: Prompter) {
     p.say("  Password:  ${passwordSourceLabel(draft.passwordSource)}")
 }
 
-private suspend fun promptReviewAction(
-    draft: SetupDraft,
-    fetchConnections: suspend () -> List<ConnectionDef>,
-    p: Prompter,
-): Boolean {
+private fun promptReviewAction(p: Prompter): ReviewAction {
     while (true) {
         when (p.readLine("Test and save? [Y/n/e(dit)]: ").trim().lowercase()) {
             "",
             "y",
-            "yes" -> return false
+            "yes" -> return ReviewAction.TestAndSave
             "e",
-            "edit" -> {
-                promptEditField(draft, fetchConnections, p)
-                return true
-            }
+            "edit" -> return ReviewAction.Edit
             "n",
             "no",
             "c",
-            "cancel" -> throw SetupCanceledException()
+            "cancel" -> return ReviewAction.Cancel
             else -> p.warn("Enter y to test and save, e to edit a field, or n to cancel.")
         }
     }
@@ -620,8 +642,7 @@ private suspend fun promptEditField(
     fetchConnections: suspend () -> List<ConnectionDef>,
     p: Prompter,
 ) {
-    val showWallet =
-        draft.dialect == Dialect.Oracle && draft.transport != TransportSecurityMode.Disabled
+    val showWallet = draft.requiresOracleWallet
     val showClearParams = draft.driverProperties.isNotEmpty()
     val availableFields = buildList {
         add(EditField.Done)
@@ -680,7 +701,13 @@ private suspend fun promptEditField(
         val field =
             if (raw.isEmpty()) EditField.Done else availableFields.firstOrNull { it.matches(raw) }
         if (field == null) {
-            p.warn("Choose a field number or ${EditField.Done.key} to return.")
+            val hint =
+                if (showClearParams) {
+                    "Choose a field number, ${EditField.ClearParams.key} to clear URL parameters, or ${EditField.Done.key} to return."
+                } else {
+                    "Choose a field number or ${EditField.Done.key} to return."
+                }
+            p.warn(hint)
             continue
         }
         when (field) {
@@ -699,7 +726,7 @@ private suspend fun promptEditField(
                 return
             }
             EditField.Port -> {
-                draft.port = promptPort(draft.dialect, defaultPort = draft.port, p = p)
+                draft.port = promptPort(draft.dialect, p, currentPort = draft.port)
                 return
             }
             EditField.Database -> {
@@ -729,10 +756,7 @@ private suspend fun promptEditField(
                         defaultMode = draft.transport,
                         p = p,
                     )
-                if (
-                    draft.dialect == Dialect.Oracle &&
-                        draft.transport != TransportSecurityMode.Disabled
-                ) {
+                if (draft.requiresOracleWallet) {
                     if (draft.oracleWallet.isNullOrBlank()) {
                         draft.oracleWallet = promptOracleWallet(p)
                     }
@@ -775,7 +799,8 @@ private fun editDialect(draft: SetupDraft, p: Prompter) {
         )
     }
 
-    val compatWarning = transportCompatibilityWarning(nextDialect, draft.transport)
+    val compatWarning =
+        transportCompatibilityWarning(nextDialect, draft.transport, ConnectionUiSurface.McpCli)
     val normalized = normalizedTransportMode(nextDialect, draft.transport)
     if (normalized != draft.transport) {
         draft.transport = normalized
@@ -787,7 +812,7 @@ private fun editDialect(draft: SetupDraft, p: Prompter) {
         p.say(p.style.dim("Cleared URL driver parameters after dialect change."))
     }
 
-    if (nextDialect != Dialect.Oracle) {
+    if (!draft.requiresOracleWallet) {
         draft.oracleWallet = null
     }
 
@@ -795,27 +820,24 @@ private fun editDialect(draft: SetupDraft, p: Prompter) {
         p.warn("Host needs updating for ${nextDialect.displayName()}: $err")
         draft.host = promptHost(nextDialect, defaultHost = "localhost", p = p)
     }
-    validateConnectionDatabase(nextDialect, draft.database).exceptionOrNull()?.message?.let { err ->
-        p.warn(
-            "${databaseFieldName(nextDialect)} needs updating for ${nextDialect.displayName()}: $err",
+    validateConnectionDatabase(
+            nextDialect,
+            draft.database,
+            fieldLabel = databaseFieldName(nextDialect),
         )
-        draft.database = promptDatabase(nextDialect, p)
-    }
+        .exceptionOrNull()
+        ?.message
+        ?.let { err ->
+            p.warn(
+                "${databaseFieldName(nextDialect)} needs updating for ${nextDialect.displayName()}: $err",
+            )
+            draft.database = promptDatabase(nextDialect, p)
+        }
 
-    if (
-        nextDialect == Dialect.Oracle &&
-            draft.transport != TransportSecurityMode.Disabled &&
-            draft.oracleWallet.isNullOrBlank()
-    ) {
+    if (draft.requiresOracleWallet && draft.oracleWallet.isNullOrBlank()) {
         draft.oracleWallet = promptOracleWallet(p)
     }
 }
-
-private fun databaseFieldName(dialect: Dialect): String =
-    if (dialect == Dialect.Oracle) "Service" else "Database"
-
-private fun databaseFieldLabel(dialect: Dialect): String =
-    if (dialect == Dialect.Oracle) "Service:" else "Database:"
 
 private fun transportDisplay(dialect: Dialect, mode: TransportSecurityMode): String {
     val displayed = displayedTransportMode(dialect, mode)

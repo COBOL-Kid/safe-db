@@ -42,6 +42,18 @@ class McpCliRecipesTest {
                 parseMcpArgs(args)
             }
         }
+
+        listOf(
+                arrayOf("recipes", "--help"),
+                arrayOf("recipes", "-h"),
+                arrayOf("recipes", "list", "--help"),
+                arrayOf("recipes", "import", "--help"),
+                arrayOf("recipes", "export", "--help"),
+            )
+            .forEach { args -> assertEquals(McpCommand.Help, parseMcpArgs(args)) }
+        assertFailsWith<McpCliUsageException> {
+            parseMcpArgs(arrayOf("recipes", "unknown", "--help"))
+        }
     }
 
     @Test

@@ -310,6 +310,40 @@ class TypesTest {
             validateConnectionDatabase(Dialect.Oracle, "app\u00e9").exceptionOrNull()?.message,
         )
     }
+
+    @Test
+    fun validateConnectionDatabaseUsesCustomFieldLabelAcrossAllErrorPaths() {
+        assertEquals(
+            "Service name is required",
+            validateConnectionDatabase(Dialect.Oracle, "   ", fieldLabel = "Service name")
+                .exceptionOrNull()
+                ?.message,
+        )
+        assertEquals(
+            "Service cannot contain control characters",
+            validateConnectionDatabase(Dialect.Oracle, "app\n1", fieldLabel = "Service")
+                .exceptionOrNull()
+                ?.message,
+        )
+        assertEquals(
+            "Service cannot contain ';', '/', '?', '#', '@', '=', '&', '\\', '{', or '}'",
+            validateConnectionDatabase(Dialect.Oracle, "app;1", fieldLabel = "Service")
+                .exceptionOrNull()
+                ?.message,
+        )
+        assertEquals(
+            "Location cannot contain ':', ';', '/', '?', '#', '@', '=', '&', '\\', '{', or '}'",
+            validateConnectionDatabase(Dialect.Db2, "app:1", fieldLabel = "Location")
+                .exceptionOrNull()
+                ?.message,
+        )
+        assertEquals(
+            "Service name contains invalid characters",
+            validateConnectionDatabase(Dialect.Oracle, "app\u00e9", fieldLabel = "Service name")
+                .exceptionOrNull()
+                ?.message,
+        )
+    }
 }
 
 private fun sampleConnection() =

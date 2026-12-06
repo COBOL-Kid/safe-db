@@ -282,19 +282,23 @@ fun validateConnectionHost(dialect: Dialect?, host: String): Result<Unit> {
     return Result.success(Unit)
 }
 
-fun validateConnectionDatabase(dialect: Dialect?, database: String): Result<Unit> {
+fun validateConnectionDatabase(
+    dialect: Dialect?,
+    database: String,
+    fieldLabel: String = "Database",
+): Result<Unit> {
     if (database.trim().isEmpty()) {
-        return Result.failure(IllegalArgumentException("Database is required"))
+        return Result.failure(IllegalArgumentException("$fieldLabel is required"))
     }
     if (database.any(Char::isISOControl)) {
         return Result.failure(
-            IllegalArgumentException("Database cannot contain control characters"),
+            IllegalArgumentException("$fieldLabel cannot contain control characters"),
         )
     }
     if (database.any { it in INVALID_DATABASE_CHARS }) {
         return Result.failure(
             IllegalArgumentException(
-                "Database cannot contain ';', '/', '?', '#', '@', '=', '&', '\\', '{', or '}'",
+                "$fieldLabel cannot contain ';', '/', '?', '#', '@', '=', '&', '\\', '{', or '}'",
             ),
         )
     }
@@ -304,12 +308,12 @@ fun validateConnectionDatabase(dialect: Dialect?, database: String): Result<Unit
     if (dialect == Dialect.Db2 && ':' in database) {
         return Result.failure(
             IllegalArgumentException(
-                "Database cannot contain ':', ';', '/', '?', '#', '@', '=', '&', '\\', '{', or '}'",
+                "$fieldLabel cannot contain ':', ';', '/', '?', '#', '@', '=', '&', '\\', '{', or '}'",
             ),
         )
     }
     if (dialect == Dialect.Oracle && database.any { !isAsciiConnectChar(it) }) {
-        return Result.failure(IllegalArgumentException("Database contains invalid characters"))
+        return Result.failure(IllegalArgumentException("$fieldLabel contains invalid characters"))
     }
     return Result.success(Unit)
 }

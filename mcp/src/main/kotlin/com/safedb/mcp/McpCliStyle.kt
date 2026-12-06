@@ -27,8 +27,10 @@ internal fun detectAnsiSupport(
     if (env["CLICOLOR"] == "0") return false
     val term = env["TERM"]
     if (term.equals("dumb", ignoreCase = true)) return false
-    val forceColor = env["FORCE_COLOR"]
-    if (!forceColor.isNullOrEmpty() && forceColor != "0") return true
+    val forceColor = env["FORCE_COLOR"]?.trim()
+    if (!forceColor.isNullOrEmpty()) {
+        return forceColor != "0" && !forceColor.equals("false", ignoreCase = true)
+    }
     if (osName.startsWith("Windows", ignoreCase = true)) {
         return !env["WT_SESSION"].isNullOrEmpty() ||
             !term.isNullOrEmpty() ||

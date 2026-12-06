@@ -8,10 +8,14 @@ import com.safedb.secrets.SecretsManager
 import com.safedb.service.SafeDbService
 import kotlinx.coroutines.CancellationException
 
+private val CONNECTIONS_SUBCOMMANDS = setOf("list", "delete", "test")
+
 internal fun parseConnectionsCommand(args: Array<String>): McpCommand {
     if (args.size < 2) throw McpCliUsageException()
+    if (isHelpFlag(args[1])) return McpCommand.Help
+    if (args[1] == "add") return parseAddCommand(args.drop(2))
+    if (args[1] in CONNECTIONS_SUBCOMMANDS && hasHelpFlag(args, 2)) return McpCommand.Help
     return when (args[1]) {
-        "add" -> McpCommand.ConnectionsAdd(parseAddFlags(args.drop(2)))
         "list" -> {
             if (args.size != 2) throw McpCliUsageException()
             McpCommand.ConnectionsList
@@ -25,7 +29,7 @@ internal fun parseConnectionsCommand(args: Array<String>): McpCommand {
     }
 }
 
-private val CONNECTION_ADD_KNOWN_FLAGS =
+private val CONNECTION_ADD_VALUE_FLAGS =
     setOf(
         "--name",
         "--dialect",
@@ -36,11 +40,41 @@ private val CONNECTION_ADD_KNOWN_FLAGS =
         "--password-file",
         "--transport",
         "--oracle-wallet",
-        "--password",
-        "-p",
     )
 
-internal fun parseAddFlags(args: List<String>): ConnectionAddFlags {
+private val PASSWORD_FLAGS = setOf("--password", "-p")
+
+private val CONNECTION_ADD_KNOWN_FLAGS = CONNECTION_ADD_VALUE_FLAGS + PASSWORD_FLAGS
+
+private const val PASSWORD_FLAG_ERROR =
+    "Passwords cannot be passed on the command line; use --password-file or a prompt"
+
+private fun isPasswordFlag(arg: String): Boolean = arg.substringBefore('=') in PASSWORD_FLAGS
+
+internal fun parseAddCommand(args: List<String>): McpCommand {
+    var sawHelp = false
+    var index = 0
+    while (index < args.size) {
+        val arg = args[index]
+        if (isHelpFlag(arg)) {
+            sawHelp = true
+            index += 1
+        } else if (isPasswordFlag(arg)) {
+            throw McpCliUsageException(PASSWORD_FLAG_ERROR)
+        } else {
+            index +=
+                flagTokenStep(
+                    args,
+                    index,
+                    valueFlags = CONNECTION_ADD_VALUE_FLAGS,
+                    knownFlags = CONNECTION_ADD_KNOWN_FLAGS,
+                )
+        }
+    }
+    return if (sawHelp) McpCommand.Help else McpCommand.ConnectionsAdd(parseAddFlags(args))
+}
+
+private fun parseAddFlags(args: List<String>): ConnectionAddFlags {
     var name: String? = null
     var dialect: String? = null
     var host: String? = null
@@ -52,18 +86,7 @@ internal fun parseAddFlags(args: List<String>): ConnectionAddFlags {
     var oracleWallet: String? = null
     var index = 0
     while (index < args.size) {
-        val arg = args[index]
-        if (
-            arg == "--password" ||
-                arg.startsWith("--password=") ||
-                arg == "-p" ||
-                arg.startsWith("-p=")
-        ) {
-            throw McpCliUsageException(
-                "Passwords cannot be passed on the command line; use --password-file or a prompt",
-            )
-        }
-        val (nameAndValue, consumed) = splitFlag(args, index, CONNECTION_ADD_KNOWN_FLAGS)
+        val (nameAndValue, consumed) = splitFlag(args, index, CONNECTION_ADD_VALUE_FLAGS)
         val (flag, value) = nameAndValue
         when (flag) {
             "--name" -> name = value
@@ -78,7 +101,6 @@ internal fun parseAddFlags(args: List<String>): ConnectionAddFlags {
             "--password-file" -> passwordFile = value
             "--transport" -> transport = value
             "--oracle-wallet" -> oracleWallet = value
-            else -> throw McpCliUsageException()
         }
         index += consumed
     }
@@ -159,7 +181,7 @@ internal suspend fun testConnections(id: String?, service: SafeDbService, io: Cl
             throw error
         } catch (error: Exception) {
             failed = true
-            io.printErr("FAIL ${def.id}  ${def.name}: ${error.message}")
+            io.printErr("FAIL ${def.id}  ${def.name}: ${error.cliErrorMessage()}")
         }
     }
     return if (failed) 1 else 0

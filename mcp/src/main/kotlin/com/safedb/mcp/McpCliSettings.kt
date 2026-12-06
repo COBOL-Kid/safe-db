@@ -5,8 +5,35 @@ import com.safedb.model.Settings
 import com.safedb.model.normalizeSettings
 import com.safedb.service.SafeDbService
 
+private val SETTINGS_SUBCOMMANDS =
+    setOf(
+        "show",
+        "risk-gate",
+        "timeout",
+        "clear-default-connection",
+        "block-schema",
+        "unblock-schema",
+    )
+
 internal fun parseSettingsCommand(args: Array<String>): McpCommand {
-    if (args.size == 1 || (args.size == 2 && args[1] == "show")) return McpCommand.SettingsShow
+    if (args.size == 1) return McpCommand.SettingsShow
+    if (isHelpFlag(args[1])) return McpCommand.Help
+    if (args[1] == "default-connection") {
+        if (
+            (args.size >= 3 && isHelpFlag(args[2])) ||
+                hasFlagPositionHelp(
+                    args,
+                    fromIndex = 3,
+                    valueFlags = DEFAULT_CONNECTION_KNOWN_FLAGS,
+                    knownFlags = DEFAULT_CONNECTION_KNOWN_FLAGS,
+                )
+        ) {
+            return McpCommand.Help
+        }
+        return parseDefaultConnection(args)
+    }
+    if (args[1] in SETTINGS_SUBCOMMANDS && hasHelpFlag(args, 2)) return McpCommand.Help
+    if (args.size == 2 && args[1] == "show") return McpCommand.SettingsShow
     return when (args[1]) {
         "risk-gate" -> {
             if (args.size != 3) throw McpCliUsageException()
@@ -16,7 +43,6 @@ internal fun parseSettingsCommand(args: Array<String>): McpCommand {
             if (args.size != 3) throw McpCliUsageException()
             McpCommand.SettingsQueryTimeout(parseTimeoutSeconds(args[2]))
         }
-        "default-connection" -> parseDefaultConnection(args)
         "clear-default-connection" -> {
             if (args.size != 2) throw McpCliUsageException()
             McpCommand.SettingsClearDefaultConnection
@@ -46,17 +72,12 @@ private fun parseDefaultConnection(args: Array<String>): McpCommand.SettingsDefa
     val flags = args.toList()
     while (index < args.size) {
         val (nameAndValue, consumed) = splitFlag(flags, index, DEFAULT_CONNECTION_KNOWN_FLAGS)
-        val (flag, value) = nameAndValue
-        when (flag) {
-            "--default-schema" -> {
-                val trimmed = value.trim()
-                if (trimmed.isEmpty()) {
-                    throw McpCliUsageException("Invalid --default-schema: cannot be blank")
-                }
-                defaultSchema = trimmed
-            }
-            else -> throw McpCliUsageException()
+        val (_, value) = nameAndValue
+        val trimmed = value.trim()
+        if (trimmed.isEmpty()) {
+            throw McpCliUsageException("Invalid --default-schema: cannot be blank")
         }
+        defaultSchema = trimmed
         index += consumed
     }
     return McpCommand.SettingsDefaultConnection(args[2], defaultSchema)

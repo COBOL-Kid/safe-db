@@ -46,6 +46,31 @@ class McpCliConnectionsTest {
     }
 
     @Test
+    fun connectionsTestFallsBackToExceptionClassNameWhenMessageIsNullOrBlank() = runBlocking {
+        for (error in
+            listOf(
+                IllegalStateException(),
+                IllegalStateException(""),
+                IllegalStateException("   "),
+            )) {
+            val service =
+                object : RecordingSafeDbService() {
+                    override suspend fun testConnection(
+                        def: ConnectionDef,
+                        password: String?,
+                    ): String = throw error
+                }
+            service.connections += sampleMcpConnection()
+            val io = BufferCliIo()
+            assertEquals(
+                1,
+                executeMcpCommand(McpCommand.ConnectionsTest("c1"), service, io, tty = false),
+            )
+            assertEquals("FAIL c1  Demo: ${error.javaClass.name}\n", io.stderr.toString())
+        }
+    }
+
+    @Test
     fun connectionsTestUnknownIdExits1() = runBlocking {
         val service = RecordingSafeDbService()
         service.connections += sampleMcpConnection()

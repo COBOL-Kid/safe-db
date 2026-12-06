@@ -12,8 +12,12 @@ import kotlinx.coroutines.withContext
 
 private const val MAX_RECIPE_IMPORT_BYTES = 1024 * 1024
 
+private val RECIPES_SUBCOMMANDS = setOf("list", "import", "export")
+
 internal fun parseRecipesCommand(args: Array<String>): McpCommand {
     if (args.size < 2) throw McpCliUsageException()
+    if (isHelpFlag(args[1])) return McpCommand.Help
+    if (args[1] in RECIPES_SUBCOMMANDS && hasHelpFlag(args, 2)) return McpCommand.Help
     return when (args[1]) {
         "list" -> {
             if (args.size != 2) throw McpCliUsageException()

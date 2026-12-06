@@ -118,4 +118,57 @@ class TransportSecurityOptionsTest {
             transportCompatibilityWarning(Dialect.Postgres, TransportSecurityMode.EncryptOnly),
         )
     }
+
+    @Test
+    fun compatibilityWarningsDifferBetweenDesktopAndMcpCliSurfaces() {
+        val mssqlDesktop =
+            transportCompatibilityWarning(
+                Dialect.Mssql,
+                TransportSecurityMode.VerifyCa,
+                ConnectionUiSurface.Desktop,
+            )!!
+        assertTrue(mssqlDesktop.contains("is shown as"))
+        val mssqlCli =
+            transportCompatibilityWarning(
+                Dialect.Mssql,
+                TransportSecurityMode.VerifyCa,
+                ConnectionUiSurface.McpCli,
+            )!!
+        assertTrue(mssqlCli.contains("normalizing to verify-identity"))
+        assertFalse(mssqlCli.contains("is shown as"))
+
+        val oracleDesktop =
+            transportCompatibilityWarning(
+                Dialect.Oracle,
+                TransportSecurityMode.EncryptOnly,
+                ConnectionUiSurface.Desktop,
+            )!!
+        assertTrue(oracleDesktop.contains("is shown as"))
+        val oracleCli =
+            transportCompatibilityWarning(
+                Dialect.Oracle,
+                TransportSecurityMode.EncryptOnly,
+                ConnectionUiSurface.McpCli,
+            )!!
+        assertTrue(oracleCli.contains("normalizing to verify-ca"))
+        assertFalse(oracleCli.contains("is shown as"))
+
+        for (mode in listOf(TransportSecurityMode.VerifyCa, TransportSecurityMode.EncryptOnly)) {
+            val db2Desktop =
+                transportCompatibilityWarning(Dialect.Db2, mode, ConnectionUiSurface.Desktop)!!
+            assertTrue(db2Desktop.contains("is shown as"))
+            val db2Cli =
+                transportCompatibilityWarning(Dialect.Db2, mode, ConnectionUiSurface.McpCli)!!
+            assertTrue(db2Cli.contains("normalizing to verify-identity"))
+            assertFalse(db2Cli.contains("is shown as"))
+        }
+
+        assertNull(
+            transportCompatibilityWarning(
+                Dialect.Postgres,
+                TransportSecurityMode.VerifyCa,
+                ConnectionUiSurface.McpCli,
+            ),
+        )
+    }
 }

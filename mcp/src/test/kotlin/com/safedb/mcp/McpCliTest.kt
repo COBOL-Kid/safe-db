@@ -19,9 +19,60 @@ import kotlinx.coroutines.runBlocking
 class McpCliTest {
     @Test
     fun allHelpAliasesSelectHelp() {
-        listOf("--help", "-h", "help").forEach { alias ->
-            assertEquals(McpCommand.Help, parseMcpArgs(arrayOf(alias)))
-        }
+        listOf(
+                arrayOf("--help"),
+                arrayOf("-h"),
+                arrayOf("help"),
+                arrayOf("--help", "setup"),
+                arrayOf("-h", "connections"),
+                arrayOf("help", "setup"),
+                arrayOf("setup", "--help"),
+                arrayOf("setup", "-h"),
+                arrayOf("setup", "--dialect", "mysql", "--help"),
+                arrayOf("connections", "--help"),
+                arrayOf("connections", "-h"),
+                arrayOf("connections", "add", "--help"),
+                arrayOf("connections", "add", "-h"),
+                arrayOf("connections", "list", "--help"),
+                arrayOf("connections", "delete", "--help"),
+                arrayOf("connections", "delete", "c1", "--help"),
+                arrayOf("connections", "test", "--help"),
+                arrayOf("connections", "test", "c1", "--help"),
+                arrayOf("settings", "--help"),
+                arrayOf("settings", "-h"),
+                arrayOf("settings", "show", "--help"),
+                arrayOf("settings", "risk-gate", "--help"),
+                arrayOf("settings", "timeout", "--help"),
+                arrayOf("settings", "default-connection", "--help"),
+                arrayOf("settings", "default-connection", "c1", "--help"),
+                arrayOf("settings", "clear-default-connection", "--help"),
+                arrayOf("settings", "block-schema", "--help"),
+                arrayOf("settings", "unblock-schema", "--help"),
+                arrayOf("recipes", "--help"),
+                arrayOf("recipes", "-h"),
+                arrayOf("recipes", "list", "--help"),
+                arrayOf("recipes", "import", "--help"),
+                arrayOf("recipes", "export", "--help"),
+            )
+            .forEach { args ->
+                assertEquals(
+                    McpCommand.Help,
+                    parseMcpArgs(args),
+                    "Expected Help for ${args.toList()}",
+                )
+            }
+
+        listOf(
+                arrayOf("unknown", "--help"),
+                arrayOf("connections", "unknown", "--help"),
+                arrayOf("settings", "unknown", "--help"),
+                arrayOf("recipes", "unknown", "--help"),
+            )
+            .forEach { args ->
+                assertFailsWith<McpCliUsageException>("Expected rejection for ${args.toList()}") {
+                    parseMcpArgs(args)
+                }
+            }
     }
 
     @Test
@@ -45,6 +96,13 @@ class McpCliTest {
                 arrayOf("setup", "-p=secret"),
                 arrayOf("connections", "add", "-p=secret"),
                 arrayOf("setup", "-p="),
+                arrayOf("setup", "--password", "secret", "--help"),
+                arrayOf("setup", "--password=secret", "--help"),
+                arrayOf("setup", "-p", "secret", "--help"),
+                arrayOf("setup", "-p=secret", "-h"),
+                arrayOf("setup", "--help", "--password", "secret"),
+                arrayOf("connections", "add", "--password", "secret", "--help"),
+                arrayOf("setup", "--name", "--password", "--help"),
             )
         cases.forEach { args ->
             val error =
@@ -81,6 +139,36 @@ class McpCliTest {
                 parseMcpArgs(args)
             }
         }
+
+        listOf(
+                arrayOf("setup", "--foo") to "Unknown option: --foo",
+                arrayOf("setup", "--foo=") to "Unknown option: --foo",
+                arrayOf("setup", "--foo=bar") to "Unknown option: --foo",
+                arrayOf("setup", "--foo", "bar") to "Unknown option: --foo",
+                arrayOf("setup", "--help=1") to "Option --help does not take a value",
+                arrayOf("setup", "-h=1") to "Option -h does not take a value",
+                arrayOf("setup", "--help=") to "Option --help does not take a value",
+                arrayOf("setup", "extra") to MCP_USAGE,
+                arrayOf("settings", "default-connection", "c1", "--foo") to "Unknown option: --foo",
+                arrayOf("settings", "default-connection", "c1", "--help=1") to
+                    "Option --help does not take a value",
+                arrayOf("settings", "default-connection", "c1", "-h=1") to
+                    "Option -h does not take a value",
+                arrayOf("settings", "default-connection", "c1", "extra") to MCP_USAGE,
+            )
+            .forEach { (args, expectedMessage) ->
+                val error =
+                    assertFailsWith<McpCliUsageException>(
+                        "Expected rejection for ${args.toList()}",
+                    ) {
+                        parseMcpArgs(args)
+                    }
+                assertEquals(
+                    expectedMessage,
+                    error.message,
+                    "Unexpected message for ${args.toList()}",
+                )
+            }
     }
 
     @Test
@@ -94,6 +182,42 @@ class McpCliTest {
             parseMcpArgs(arrayOf("connections", "add", "--name=-test", "--dialect", "postgres"))
                 as McpCommand.ConnectionsAdd
         assertEquals("-test", add.flags.name)
+
+        val helpValueEquals =
+            parseMcpArgs(arrayOf("setup", "--name=-h", "--dialect", "postgres"))
+                as McpCommand.ConnectionsAdd
+        assertEquals("-h", helpValueEquals.flags.name)
+
+        val helpValueSpace =
+            parseMcpArgs(arrayOf("setup", "--name", "-h")) as McpCommand.ConnectionsAdd
+        assertEquals("-h", helpValueSpace.flags.name)
+
+        val helpValueWithDialect =
+            parseMcpArgs(arrayOf("setup", "--name", "-h", "--dialect", "postgres"))
+                as McpCommand.ConnectionsAdd
+        assertEquals("-h", helpValueWithDialect.flags.name)
+        assertEquals("postgres", helpValueWithDialect.flags.dialect)
+
+        val longHelpValueSpace =
+            parseMcpArgs(arrayOf("setup", "--name", "--help")) as McpCommand.ConnectionsAdd
+        assertEquals("--help", longHelpValueSpace.flags.name)
+
+        val addHelpValueSpace =
+            parseMcpArgs(arrayOf("connections", "add", "--name", "-h")) as McpCommand.ConnectionsAdd
+        assertEquals("-h", addHelpValueSpace.flags.name)
+
+        assertEquals(
+            McpCommand.Help,
+            parseMcpArgs(arrayOf("setup", "--name", "-h", "--help")),
+        )
+        assertEquals(
+            McpCommand.Help,
+            parseMcpArgs(arrayOf("setup", "--dialect=mysql", "--help")),
+        )
+        assertEquals(
+            McpCommand.Help,
+            parseMcpArgs(arrayOf("setup", "--name", "", "--help")),
+        )
 
         listOf(
                 arrayOf("setup", "--name", "--host", "localhost"),
@@ -113,6 +237,29 @@ class McpCliTest {
                     parseMcpArgs(arrayOf("setup", "--port", port))
                 }
             assertEquals("Invalid --port", error.message)
+        }
+    }
+
+    @Test
+    fun executeMcpCommandFallsBackToExceptionClassNameWhenMessageIsNullOrBlank() = runBlocking {
+        for (error in
+            listOf(
+                IllegalStateException(),
+                IllegalStateException(""),
+                IllegalStateException("   "),
+                RuntimeException("\t\n"),
+            )) {
+            val io = BufferCliIo()
+            val service =
+                object : RecordingSafeDbService() {
+                    override suspend fun listConnections(): List<com.safedb.model.ConnectionDef> =
+                        throw error
+                }
+            assertEquals(
+                1,
+                executeMcpCommand(McpCommand.ConnectionsList, service, io, tty = false),
+            )
+            assertEquals("safe-db-mcp: ${error.javaClass.name}\n", io.stderr.toString())
         }
     }
 

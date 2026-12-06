@@ -1,8 +1,11 @@
 package com.safedb.adapter
 
+import com.safedb.connection.formatHostPort
 import com.safedb.model.ConnectionDef
 import com.safedb.model.Dialect
 import com.safedb.model.TransportSecurityMode
+import java.net.UnknownHostException
+import java.security.cert.CertPathBuilderException
 import java.security.cert.CertPathValidatorException
 import java.security.cert.CertificateException
 import java.sql.SQLException
@@ -10,8 +13,17 @@ import java.util.Collections
 import java.util.IdentityHashMap
 import javax.net.ssl.SSLException
 
-class ConnectionFailedException(message: String, cause: Throwable? = null) :
-    IllegalStateException(message, cause)
+enum class ConnectionFailureKind {
+    Authentication,
+    TlsHandshake,
+    Unreachable,
+}
+
+class ConnectionFailedException(
+    message: String,
+    cause: Throwable? = null,
+    val kind: ConnectionFailureKind? = null,
+) : IllegalStateException(message, cause)
 
 internal fun collectThrowableChain(error: Throwable): List<Throwable> {
     val seen = Collections.newSetFromMap(IdentityHashMap<Throwable, Boolean>())
@@ -29,15 +41,74 @@ internal fun collectThrowableChain(error: Throwable): List<Throwable> {
     return chain
 }
 
-fun formatConnectionFailure(error: Throwable, def: ConnectionDef): String {
+fun classifyConnectionFailure(error: Throwable, def: ConnectionDef): ConnectionFailureKind {
     val chain = collectThrowableChain(error)
-    val texts = chain.mapNotNull { it.message }.joinToString("\n")
+    if (
+        chain.any { it is UnknownHostException } &&
+            chain.none {
+                it.isTlsThrowable() ||
+                    (it is SQLException && it.hasExplicitAuthOrTlsCode(def.dialect))
+            }
+    ) {
+        return ConnectionFailureKind.Unreachable
+    }
+    val rawTexts =
+        chain.filterNot { it is UnknownHostException }.mapNotNull { it.message }.joinToString("\n")
+    val texts = maskHostInTexts(rawTexts, def.host)
     return when {
-        isAuthenticationFailure(chain, texts) -> "Authentication failed for user ${def.username}"
-        isTlsHandshakeFailure(def, chain, texts) ->
-            "Could not connect to ${def.host}:${def.port} " +
-                "(TLS handshake failed; check the transport setting)"
-        else -> "Could not connect to ${def.host}:${def.port}"
+        isAuthenticationFailure(chain, texts) -> ConnectionFailureKind.Authentication
+        isTlsHandshakeFailure(def, chain, texts) -> ConnectionFailureKind.TlsHandshake
+        else -> ConnectionFailureKind.Unreachable
+    }
+}
+
+private fun Throwable.isTlsThrowable(): Boolean =
+    this is SSLException ||
+        this is CertificateException ||
+        this is CertPathValidatorException ||
+        this is CertPathBuilderException
+
+private fun SQLException.hasExplicitAuthOrTlsCode(dialect: Dialect): Boolean {
+    if (sqlState?.uppercase()?.startsWith("28") == true) return true
+    if (errorCode in AUTH_SQL_ERROR_CODES) return true
+    return when (dialect) {
+        Dialect.MySql -> errorCode == 3159
+        Dialect.Oracle -> errorCode in ORACLE_TLS_ERROR_CODES
+        Dialect.Postgres,
+        Dialect.Mssql,
+        Dialect.Db2 -> false
+    }
+}
+
+private fun maskHostInTexts(texts: String, rawHost: String): String {
+    val host = rawHost.trim().removeSurrounding("[", "]")
+    if (host.isEmpty()) return texts
+    val lowerHost = host.lowercase()
+    val mayFalseMatchFragment =
+        '.' in host ||
+            AUTH_MESSAGE_FRAGMENTS.any { it in lowerHost } ||
+            UNCONDITIONAL_TLS_MESSAGE_FRAGMENTS.any { it in lowerHost } ||
+            HANDSHAKE_08_MESSAGE_FRAGMENTS.any { it in lowerHost }
+    if (!mayFalseMatchFragment) return texts
+    val pattern =
+        Regex(
+            """(?<![a-z0-9_-])(?<![a-z0-9]\.)${Regex.escape(host)}(?![a-z0-9_-])(?!\.[a-z0-9])""",
+            RegexOption.IGNORE_CASE,
+        )
+    return pattern.replace(texts, "")
+}
+
+fun formatConnectionFailure(
+    error: Throwable,
+    def: ConnectionDef,
+    kind: ConnectionFailureKind = classifyConnectionFailure(error, def),
+): String {
+    val target = formatHostPort(def.host, def.port)
+    return when (kind) {
+        ConnectionFailureKind.Authentication -> "Authentication failed for user ${def.username}"
+        ConnectionFailureKind.TlsHandshake ->
+            "Could not connect to $target (TLS handshake failed; check the transport setting)"
+        ConnectionFailureKind.Unreachable -> "Could not connect to $target"
     }
 }
 
@@ -46,13 +117,7 @@ private fun isTlsHandshakeFailure(
     chain: List<Throwable>,
     texts: String,
 ): Boolean {
-    if (
-        chain.any {
-            it is SSLException || it is CertificateException || it is CertPathValidatorException
-        }
-    ) {
-        return true
-    }
+    if (chain.any { it.isTlsThrowable() }) return true
     val sqlErrors = chain.filterIsInstance<SQLException>()
     when (def.dialect) {
         Dialect.MySql -> if (sqlErrors.any { it.errorCode == 3159 }) return true

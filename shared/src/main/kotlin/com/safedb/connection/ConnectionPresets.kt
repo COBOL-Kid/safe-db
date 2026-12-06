@@ -38,5 +38,21 @@ fun isLocalHost(host: String): Boolean {
         normalized == "[::1]"
 }
 
+enum class ConnectionUiSurface {
+    Desktop,
+    McpCli,
+}
+
+fun formatHostPort(host: String, port: Int): String {
+    val trimmed = host.trim()
+    val literal =
+        if (':' in trimmed && !(trimmed.startsWith('[') && trimmed.endsWith(']'))) {
+            "[$trimmed]"
+        } else {
+            trimmed
+        }
+    return "$literal:$port"
+}
+
 fun inferLocation(host: String): DatabaseLocation =
     if (isLocalHost(host)) DatabaseLocation.Local else DatabaseLocation.Cloud
