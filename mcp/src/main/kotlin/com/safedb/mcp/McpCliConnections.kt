@@ -176,12 +176,38 @@ internal fun ephemeralPasswordStoreRequested(
     envValue: String? = System.getenv(ENV_BACKEND),
 ): Boolean = SecretsManager.parseRequestedBackendFrom(envValue) == RequestedBackend.Disabled
 
+internal fun ConnectionAddFlags.hasNoConnectionFields(): Boolean =
+    dialect == null &&
+        host == null &&
+        port == null &&
+        database == null &&
+        username == null &&
+        name == null &&
+        transport == null &&
+        oracleWallet == null
+
+internal fun ConnectionAddFlags.hasAllNonPasswordFields(
+    dialect: Dialect,
+    transport: TransportSecurityMode,
+): Boolean =
+    this.dialect != null &&
+        !host.isNullOrBlank() &&
+        port != null &&
+        !database.isNullOrBlank() &&
+        !username.isNullOrBlank() &&
+        !name.isNullOrBlank() &&
+        this.transport != null &&
+        (dialect != Dialect.Oracle ||
+            transport == TransportSecurityMode.Disabled ||
+            !oracleWallet.isNullOrBlank())
+
 internal suspend fun addConnection(
     flags: ConnectionAddFlags,
     service: SafeDbService,
     io: CliIo,
     tty: Boolean,
     envBackend: String? = System.getenv(ENV_BACKEND),
+    sharesDesktopStore: Boolean = McpDataDirectory.sharesDesktopStore(),
 ): Int {
     if (ephemeralPasswordStoreRequested(envBackend)) {
         throw IllegalStateException(
@@ -191,35 +217,58 @@ internal suspend fun addConnection(
                 "and run setup again.",
         )
     }
-    val dialect = parseDialect(requiredFlag(flags.dialect, "--dialect", "Dialect", tty, io))
-    val host = requiredFlag(flags.host, "--host", "Host", tty, io, defaultValue = "localhost")
-    val defaultPort = DIALECTS.first { it.value == dialect }.defaultPort
-    val port =
-        flags.port
-            ?: promptWithDefault("Port", defaultPort.toString(), tty, io).toIntOrNull()?.takeIf {
-                it in 1..65535
-            }
-            ?: throw McpCliUsageException("Invalid port")
-    val database = requiredFlag(flags.database, "--database", "Database", tty, io)
-    val username = requiredFlag(flags.username, "--username", "Username", tty, io)
-    val name =
-        if (flags.name != null) {
-            flags.name.trim().ifEmpty {
-                throw McpCliUsageException("Invalid --name: cannot be blank")
-            }
-        } else if (tty) {
-            promptWithDefault("Name", database, true, io)
-        } else {
-            database
+    val flagDialect = flags.dialect?.let(::parseDialectFlag)
+    val flagTransport = flags.transport?.let(::parseTransportFlag)
+    val flagName =
+        flags.name?.let {
+            it.trim().ifEmpty { throw McpCliUsageException("Invalid --name: cannot be blank") }
         }
-    val transport = resolveTransport(flags.transport, host, tty, io)
+    if (!tty) {
+        return addConnectionNonInteractive(
+            flags = flags,
+            flagDialect = flagDialect,
+            flagTransport = flagTransport,
+            flagName = flagName,
+            service = service,
+            io = io,
+        )
+    }
+    return runInteractiveSetup(
+        flags = flags,
+        flagDialect = flagDialect,
+        flagTransport = flagTransport,
+        flagName = flagName,
+        service = service,
+        io = io,
+        sharesDesktopStore = sharesDesktopStore,
+    )
+}
+
+private suspend fun addConnectionNonInteractive(
+    flags: ConnectionAddFlags,
+    flagDialect: Dialect?,
+    flagTransport: TransportSecurityMode?,
+    flagName: String?,
+    service: SafeDbService,
+    io: CliIo,
+): Int {
+    val dialect = flagDialect ?: throw McpCliUsageException("Missing --dialect")
+    val host = requiredNonInteractiveFlag(flags.host, "--host", defaultValue = "localhost")
+    val defaultPort = DIALECTS.first { it.value == dialect }.defaultPort
+    val port = flags.port ?: defaultPort
+    val database = requiredNonInteractiveFlag(flags.database, "--database")
+    val username = requiredNonInteractiveFlag(flags.username, "--username")
+    val name = flagName ?: database
+    val transport = flagTransport ?: transportPresetForLocation(inferLocation(host)).mode
     val wallet =
         if (dialect == Dialect.Oracle && transport != TransportSecurityMode.Disabled) {
-            requiredFlag(flags.oracleWallet, "--oracle-wallet", "Oracle wallet", tty, io)
+            requiredNonInteractiveFlag(flags.oracleWallet, "--oracle-wallet")
         } else {
             flags.oracleWallet
         }
-    val password = resolvePassword(flags.passwordFile, tty, io)
+    val password =
+        flags.passwordFile?.let(::readPasswordFromFile)
+            ?: throw McpCliUsageException("Missing --password-file")
     val def =
         ConnectionDef(
             id = UUID.randomUUID().toString(),
@@ -236,63 +285,42 @@ internal suspend fun addConnection(
                 ),
         )
     def.validate().getOrThrow()
-    val normalizedName = def.name.trim()
-    if (
-        service.listConnections().any { it.name.trim().equals(normalizedName, ignoreCase = true) }
-    ) {
-        throw IllegalArgumentException("A connection named '$normalizedName' already exists")
-    }
+    ensureUniqueConnectionName(def.name, service.listConnections())
     service.testConnection(def, password)
     val created = service.createConnection(def, password)
+    printAddedConnection(created, io)
+    return 0
+}
+
+internal fun printAddedConnection(created: ConnectionDef, io: CliIo) {
     io.print("Added connection ${created.id}")
     io.print("name: ${created.name}")
     io.print("dialect: ${created.dialect}")
     io.print("database: ${created.database}")
-    return 0
 }
 
-private fun resolvePassword(passwordFile: String?, tty: Boolean, io: CliIo): String {
-    if (passwordFile != null) {
-        return PasswordFile.read(passwordFile, "Password file", requireOwnerOnly = true)
+internal fun ensureUniqueConnectionName(name: String, existingConnections: List<ConnectionDef>) {
+    val normalizedName = name.trim()
+    if (existingConnections.any { it.name.trim().equals(normalizedName, ignoreCase = true) }) {
+        throw IllegalArgumentException("A connection named '$normalizedName' already exists")
     }
-    if (!tty) {
-        throw McpCliUsageException("Missing --password-file")
-    }
-    return io.readPassword("Password: ") ?: throw IllegalStateException("canceled")
 }
 
-private fun requiredFlag(
+internal fun readPasswordFromFile(passwordFile: String): String =
+    PasswordFile.read(passwordFile, "Password file", requireOwnerOnly = true)
+
+private fun requiredNonInteractiveFlag(
     value: String?,
     flag: String,
-    prompt: String,
-    tty: Boolean,
-    io: CliIo,
     defaultValue: String? = null,
 ): String {
     val trimmed = value?.trim()?.takeIf { it.isNotEmpty() }
     if (trimmed != null) return trimmed
-    if (defaultValue != null && !tty) return defaultValue
-    if (!tty) throw McpCliUsageException("Missing $flag")
-    return promptWithDefault(prompt, defaultValue, true, io)
+    if (defaultValue != null) return defaultValue
+    throw McpCliUsageException("Missing $flag")
 }
 
-private fun promptWithDefault(
-    prompt: String,
-    defaultValue: String?,
-    tty: Boolean,
-    io: CliIo,
-): String {
-    if (!tty) return defaultValue ?: throw McpCliUsageException("Missing $prompt")
-    val suffix = if (defaultValue != null) " [$defaultValue]" else ""
-    while (true) {
-        val line =
-            io.readLine("$prompt$suffix: ")?.trim() ?: throw IllegalStateException("canceled")
-        if (line.isNotEmpty()) return line
-        if (defaultValue != null) return defaultValue
-    }
-}
-
-private fun parseDialect(raw: String): Dialect =
+internal fun parseDialectFlag(raw: String): Dialect =
     when (raw.trim().lowercase()) {
         "postgres" -> Dialect.Postgres
         "mysql" -> Dialect.MySql
@@ -305,20 +333,16 @@ private fun parseDialect(raw: String): Dialect =
             )
     }
 
-private fun resolveTransport(
-    raw: String?,
-    host: String,
-    tty: Boolean,
-    io: CliIo,
-): TransportSecurityMode {
-    if (raw != null) return parseTransport(raw)
-    val recommended = transportPresetForLocation(inferLocation(host)).mode
-    if (!tty) return recommended
-    val entered = promptWithDefault("Transport", transportFlag(recommended), true, io)
-    return parseTransport(entered)
-}
+internal fun dialectFlag(dialect: Dialect): String =
+    when (dialect) {
+        Dialect.Postgres -> "postgres"
+        Dialect.MySql -> "mysql"
+        Dialect.Mssql -> "mssql"
+        Dialect.Oracle -> "oracle"
+        Dialect.Db2 -> "db2"
+    }
 
-private fun parseTransport(raw: String): TransportSecurityMode =
+internal fun parseTransportFlag(raw: String): TransportSecurityMode =
     when (raw.trim().lowercase()) {
         "disabled" -> TransportSecurityMode.Disabled
         "encrypt-only" -> TransportSecurityMode.EncryptOnly
@@ -330,7 +354,7 @@ private fun parseTransport(raw: String): TransportSecurityMode =
             )
     }
 
-private fun transportFlag(mode: TransportSecurityMode): String =
+internal fun transportFlag(mode: TransportSecurityMode): String =
     when (mode) {
         TransportSecurityMode.Disabled -> "disabled"
         TransportSecurityMode.EncryptOnly -> "encrypt-only"

@@ -69,6 +69,8 @@ import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.safedb.connection.DIALECTS
+import com.safedb.connection.displayedTransportMode
+import com.safedb.connection.transportOptionsFor
 import com.safedb.model.ConnectionDef
 import com.safedb.model.Dialect
 import com.safedb.model.TransportSecurityMode

@@ -55,7 +55,7 @@ Add connections with the human CLI, not with tools. Passwords are never flags.
 
 ```text
 safe-db-mcp
-safe-db-mcp setup
+safe-db-mcp setup [options]
 safe-db-mcp connections add [options]
 safe-db-mcp connections list
 safe-db-mcp connections delete <id>
@@ -72,13 +72,14 @@ safe-db-mcp recipes import /absolute/path/recipe.json
 safe-db-mcp recipes export <recipe_id>
 ```
 
-Example:
+Examples:
 
 ```text
+safe-db-mcp setup
 safe-db-mcp setup --dialect mysql --database app --username readonly --password-file /absolute/path
 ```
 
-`setup` and `connections add` are the same command. On a TTY they prompt for missing fields and a no-echo password; non-interactive use requires `--password-file`. They validate fields and verify that the trimmed connection name is unique (ignoring case) before testing the connection (same ~10s driver connect timeout as the desktop app), then call `createConnection`. They refuse when `SAFEDB_KEYCHAIN_BACKEND=disabled` so a connection that cannot authenticate after the process exits is not saved. Connection IDs remain the keys for CLI commands and tools.
+`setup` and `connections add` are the same command. On a TTY without connection flags they start an interactive setup wizard with numbered dialect and per-dialect TLS transport menus (plus dialect aliases such as `pg` or `sqlserver`), or an option to paste a connection string without echoing it to terminal scrollback. Interactive prompts validate fields inline (including unique connection names), let you review and edit settings before testing, and offer an edit/retry loop if the live connection test fails (respecting `NO_COLOR`, `CLICOLOR=0`, and `TERM=dumb`). Non-interactive use requires `--password-file` and exits immediately on missing or invalid flags. Both modes verify that the trimmed connection name is unique (ignoring case) before testing the connection (same ~10s driver connect timeout as the desktop app), then call `createConnection`. They refuse when `SAFEDB_KEYCHAIN_BACKEND=disabled` so a connection that cannot authenticate after the process exits is not saved. Connection IDs remain the keys for CLI commands and tools.
 
 | Flag | Notes |
 | --- | --- |

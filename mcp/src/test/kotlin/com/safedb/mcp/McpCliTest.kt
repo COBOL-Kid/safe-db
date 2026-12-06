@@ -644,19 +644,21 @@ class McpCliTest {
         )
         assertEquals("No connections.\n", emptyIo.stdout.toString())
 
-        // Interactive TTY setup: blank retry before valid dialect, default remote transport, empty
-        // name -> database
+        // Interactive TTY setup: entry mode default, blank retry before valid dialect, default
+        // remote transport, empty name -> database, confirm review
         val ttyIo =
             BufferCliIo(
                 lines =
                     ArrayDeque(
                         listOf(
+                            "",
                             "   ",
                             "mssql",
                             "db.example.com",
                             "1433",
                             "warehouse",
                             "etl",
+                            "",
                             "",
                             "",
                         ),
@@ -679,21 +681,39 @@ class McpCliTest {
         assertEquals("tty-secret", ttyService.tested?.second)
         assertFalse(ttyIo.stdout.toString().contains("tty-secret"))
 
-        // Invalid interactive port fails cleanly
+        // Invalid interactive port re-prompts inline instead of aborting
         val badPortIo =
             BufferCliIo(
-                lines = ArrayDeque(listOf("postgres", "localhost", "not-a-port")),
-                passwords = ArrayDeque(listOf("ignored")),
+                lines =
+                    ArrayDeque(
+                        listOf(
+                            "",
+                            "postgres",
+                            "localhost",
+                            "not-a-port",
+                            "5432",
+                            "app",
+                            "readonly",
+                            "",
+                            "",
+                            "",
+                        ),
+                    ),
+                passwords = ArrayDeque(listOf("reprompt-secret")),
             )
+        val badPortService = RecordingSafeDbService()
         assertEquals(
-            2,
+            0,
             executeMcpCommand(
                 parseMcpArgs(arrayOf("setup")),
-                RecordingSafeDbService(),
+                badPortService,
                 badPortIo,
                 tty = true,
             ),
         )
-        assertTrue(badPortIo.stderr.toString().contains("Invalid port"))
+        assertTrue(
+            badPortIo.stdout.toString().contains("Port must be a whole number from 1 to 65535."),
+        )
+        assertEquals(5432, badPortService.connections.single().port)
     }
 }

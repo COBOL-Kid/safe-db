@@ -8,8 +8,10 @@ import com.safedb.connection.ConnectionStringParseError
 import com.safedb.connection.DIALECTS
 import com.safedb.connection.formatConnectionString
 import com.safedb.connection.inferLocation
+import com.safedb.connection.normalizedTransportMode
 import com.safedb.connection.parseConnectionString
 import com.safedb.connection.sanitizeBestEffortConnectionString
+import com.safedb.connection.transportCompatibilityWarning
 import com.safedb.connection.transportPresetForLocation
 import com.safedb.model.ConnectionDef
 import com.safedb.model.Dialect

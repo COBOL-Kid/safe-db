@@ -444,9 +444,12 @@ internal fun sampleMcpSchema(): Schema =
 internal class BufferCliIo(
     private val lines: ArrayDeque<String> = ArrayDeque(),
     private val passwords: ArrayDeque<String> = ArrayDeque(),
+    override val supportsColor: Boolean = false,
 ) : CliIo {
     val stdout = StringBuilder()
     val stderr = StringBuilder()
+    val prompts = mutableListOf<String>()
+    val passwordPrompts = mutableListOf<String>()
 
     override fun print(line: String) {
         stdout.appendLine(line)
@@ -456,9 +459,15 @@ internal class BufferCliIo(
         stderr.appendLine(line)
     }
 
-    override fun readLine(prompt: String): String? = lines.removeFirstOrNull()
+    override fun readLine(prompt: String): String? {
+        prompts += prompt
+        return lines.removeFirstOrNull()
+    }
 
-    override fun readPassword(prompt: String): String? = passwords.removeFirstOrNull()
+    override fun readPassword(prompt: String): String? {
+        passwordPrompts += prompt
+        return passwords.removeFirstOrNull()
+    }
 }
 
 internal fun writeOwnerOnlyPasswordFile(directory: Path, contents: String): Path {

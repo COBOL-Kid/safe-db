@@ -3,6 +3,10 @@
 Read-only MCP server for PostgreSQL, MySQL, SQL Server, Oracle, and Db2. Inspect schema and run gated SELECT queries through the [safe-db](https://safe-db.dev) query engine. It bundles a Temurin jlink runtime, so the machine does not need Java.
 
 ```bash
+# Guided interactive setup (or paste a connection string)
+npx -y @safe-db/mcp setup
+
+# Non-interactive setup
 npx -y @safe-db/mcp setup --dialect mysql --database app --username readonly --password-file /absolute/path
 ```
 

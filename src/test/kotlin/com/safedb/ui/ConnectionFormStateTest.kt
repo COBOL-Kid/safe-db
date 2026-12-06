@@ -1,6 +1,9 @@
 package com.safedb.ui
 
+import com.safedb.connection.displayedTransportMode
 import com.safedb.connection.formatConnectionString
+import com.safedb.connection.transportCompatibilityWarning
+import com.safedb.connection.transportOptionsFor
 import com.safedb.model.ConnectionDef
 import com.safedb.model.Dialect
 import com.safedb.model.DriverProperty

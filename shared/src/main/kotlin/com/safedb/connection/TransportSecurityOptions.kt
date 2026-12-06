@@ -1,9 +1,9 @@
-package com.safedb.ui
+package com.safedb.connection
 
 import com.safedb.model.Dialect
 import com.safedb.model.TransportSecurityMode
 
-internal data class TransportSecurityOption(
+data class TransportSecurityOption(
     val value: TransportSecurityMode,
     val label: String,
     val description: String,
@@ -59,7 +59,7 @@ private val DB2_VERIFY_IDENTITY =
             "Encrypts traffic with sslConnection, validates the certificate chain, and checks the database hostname (JCC BASIC) using the JVM truststore.",
     )
 
-internal fun transportOptionsFor(dialect: Dialect): List<TransportSecurityOption> =
+fun transportOptionsFor(dialect: Dialect): List<TransportSecurityOption> =
     when (dialect) {
         Dialect.Postgres,
         Dialect.MySql -> listOf(VERIFY_IDENTITY, VERIFY_CA, ENCRYPT_ONLY, DISABLED)
@@ -68,10 +68,7 @@ internal fun transportOptionsFor(dialect: Dialect): List<TransportSecurityOption
         Dialect.Oracle -> listOf(ORACLE_VERIFY_IDENTITY, ORACLE_VERIFY_CA, ORACLE_DISABLED)
     }
 
-internal fun displayedTransportMode(
-    dialect: Dialect,
-    mode: TransportSecurityMode,
-): TransportSecurityMode =
+fun displayedTransportMode(dialect: Dialect, mode: TransportSecurityMode): TransportSecurityMode =
     when (dialect) {
         Dialect.Mssql if mode == TransportSecurityMode.VerifyCa ->
             TransportSecurityMode.VerifyIdentity
@@ -83,12 +80,10 @@ internal fun displayedTransportMode(
         else -> mode
     }
 
-internal fun normalizedTransportMode(
-    dialect: Dialect,
-    mode: TransportSecurityMode,
-): TransportSecurityMode = displayedTransportMode(dialect, mode)
+fun normalizedTransportMode(dialect: Dialect, mode: TransportSecurityMode): TransportSecurityMode =
+    displayedTransportMode(dialect, mode)
 
-internal fun transportCompatibilityWarning(dialect: Dialect, mode: TransportSecurityMode): String? =
+fun transportCompatibilityWarning(dialect: Dialect, mode: TransportSecurityMode): String? =
     when (dialect) {
         Dialect.Mssql if mode == TransportSecurityMode.VerifyCa ->
             "SQL Server validates the certificate hostname in this mode; it is shown as certificate and hostname verification."

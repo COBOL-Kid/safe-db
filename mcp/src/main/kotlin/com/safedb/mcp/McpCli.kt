@@ -9,7 +9,7 @@ import kotlinx.coroutines.CancellationException
 
 internal const val MCP_USAGE =
     """Usage: safe-db-mcp
-       safe-db-mcp setup
+       safe-db-mcp setup [options]
        safe-db-mcp connections add [options]
        safe-db-mcp connections list
        safe-db-mcp connections delete <id>
@@ -28,7 +28,8 @@ internal const val MCP_USAGE =
 Add a connection interactively or with flags. Passwords are never flags; use a prompt
 or --password-file /absolute/path.
 
-Example:
+Examples:
+  safe-db-mcp setup
   safe-db-mcp setup --dialect mysql --database app --username readonly --password-file /absolute/path
 
 Options:
@@ -94,6 +95,9 @@ internal data class ConnectionAddFlags(
 )
 
 internal interface CliIo {
+    val supportsColor: Boolean
+        get() = false
+
     fun print(line: String)
 
     fun printErr(line: String)
@@ -104,21 +108,30 @@ internal interface CliIo {
 }
 
 internal object SystemCliIo : CliIo {
+    override val supportsColor: Boolean
+        get() = detectAnsiSupport(tty = System.console() != null)
+
     override fun print(line: String) = println(line)
 
     override fun printErr(line: String) = System.err.println(line)
 
     override fun readLine(prompt: String): String? {
-        print(prompt)
+        val console = System.console()
+        if (console != null) {
+            return console.readLine("%s", prompt)
+        }
+        System.out.print(prompt)
+        System.out.flush()
         return readlnOrNull()
     }
 
     override fun readPassword(prompt: String): String? {
         val console = System.console()
         if (console != null) {
-            return console.readPassword(prompt)?.concatToString()
+            return console.readPassword("%s", prompt)?.concatToString()
         }
-        print(prompt)
+        System.out.print(prompt)
+        System.out.flush()
         return readlnOrNull()
     }
 }
