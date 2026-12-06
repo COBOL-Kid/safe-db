@@ -3,6 +3,7 @@ package com.safedb.mcp
 import com.safedb.explore.ExploreRecipe
 import com.safedb.model.ConnectionDef
 import com.safedb.model.QueryRiskGate
+import com.safedb.secrets.ENV_BACKEND
 import com.safedb.secrets.PasswordFileException
 import com.safedb.service.SafeDbService
 import kotlinx.coroutines.CancellationException
@@ -45,8 +46,10 @@ Options:
 
 internal const val EXIT_CANCELED = 130
 
-internal class SetupCanceledException : RuntimeException("Setup canceled; nothing was saved.") {
-    override val message: String = "Setup canceled; nothing was saved."
+private const val SETUP_CANCELED_MESSAGE = "Setup canceled; nothing was saved."
+
+internal class SetupCanceledException : RuntimeException(SETUP_CANCELED_MESSAGE) {
+    override val message: String = SETUP_CANCELED_MESSAGE
 }
 
 internal class McpCliUsageException(message: String = MCP_USAGE) : Exception(message)
@@ -168,6 +171,7 @@ internal suspend fun executeMcpCommand(
     service: SafeDbService,
     io: CliIo,
     tty: Boolean,
+    envBackend: String? = System.getenv(ENV_BACKEND),
 ): Int =
     try {
         when (command) {
@@ -175,7 +179,8 @@ internal suspend fun executeMcpCommand(
             McpCommand.Help -> error("stdio and help are handled before executeMcpCommand")
             McpCommand.ConnectionsList -> listConnections(service, io)
             is McpCommand.ConnectionsDelete -> deleteConnection(command.id, service, io)
-            is McpCommand.ConnectionsAdd -> addConnection(command.flags, service, io, tty)
+            is McpCommand.ConnectionsAdd ->
+                addConnection(command.flags, service, io, tty, envBackend = envBackend)
             is McpCommand.ConnectionsTest -> testConnections(command.id, service, io)
             McpCommand.SettingsShow -> showSettings(service, io)
             is McpCommand.SettingsRiskGate -> setRiskGate(command.gate, service, io)

@@ -155,5 +155,27 @@ class ConnectionStringSanitizerTest {
                 "jdbc:oracle:thin:scott/p?ss@host:1521/svc?wallet_location=/w",
             ),
         )
+        assertEquals(
+            "jdbc:oracle:thin:scott@localhost:1521/FREEPDB1",
+            sanitizeBestEffortConnectionString(
+                "jdbc:oracle:thin:scott/p@1/x?2@localhost:1521/FREEPDB1",
+            ),
+        )
+        assertEquals(
+            "jdbc:oracle:thin:scott@localhost:1521/FREEPDB1?wallet_location=/wallets/team@example/subdir",
+            sanitizeBestEffortConnectionString(
+                "jdbc:oracle:thin:scott/p@1/x?2@localhost:1521/FREEPDB1?wallet_location=/wallets/team@example/subdir",
+            ),
+        )
+        assertEquals(
+            "jdbc:oracle:thin:scott@bad host",
+            sanitizeBestEffortConnectionString("jdbc:oracle:thin:scott/p@1?2@bad host"),
+        )
+        assertEquals(
+            "jdbc:oracle:thin:scott@//localhost:1521/FREEPDB1?param=x@(y)",
+            sanitizeBestEffortConnectionString(
+                "jdbc:oracle:thin:scott/pw@//localhost:1521/FREEPDB1?param=x@(y)",
+            ),
+        )
     }
 }

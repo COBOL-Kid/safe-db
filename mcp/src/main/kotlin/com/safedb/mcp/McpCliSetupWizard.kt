@@ -2,6 +2,7 @@ package com.safedb.mcp
 
 import com.safedb.connection.ConnectionStringParseError
 import com.safedb.connection.DIALECTS
+import com.safedb.connection.defaultPortFor
 import com.safedb.connection.displayedTransportMode
 import com.safedb.connection.inferLocation
 import com.safedb.connection.isLocalHost
@@ -41,7 +42,7 @@ internal suspend fun runInteractiveSetup(
     val existingConnections = service.listConnections()
     prefill.name?.let { ensureUniqueConnectionName(it, existingConnections) }
 
-    val (draft, showReviewInitial) =
+    val draft =
         if (!prefill.hasConnectionFields) {
             printSetupBanner(p, sharesDesktopStore)
             val guided = {
@@ -53,45 +54,40 @@ internal suspend fun runInteractiveSetup(
                     askOptional = true,
                 )
             }
-            val selected =
-                when (promptSetupEntryMode(p)) {
-                    SetupEntryMode.Paste ->
-                        promptPasteDraft(
-                            flagName = prefill.name,
-                            flagPassword = flagPassword,
-                            existingConnections = existingConnections,
-                            p = p,
-                        ) ?: guided()
-                    SetupEntryMode.Guided -> guided()
-                }
-            selected to true
+            when (promptSetupEntryMode(p)) {
+                SetupEntryMode.Paste ->
+                    promptPasteDraft(
+                        flagName = prefill.name,
+                        flagPassword = flagPassword,
+                        existingConnections = existingConnections,
+                        p = p,
+                    ) ?: guided()
+                SetupEntryMode.Guided -> guided()
+            }
         } else {
-            val filled =
-                promptGuidedDraft(
-                    prefill = prefill,
-                    flagPassword = flagPassword,
-                    existingConnections = existingConnections,
-                    p = p,
-                    askOptional = false,
-                )
-            val onlyPasswordMissing = prefill.missingRequired() == setOf(SetupField.PASSWORD)
-            filled to !onlyPasswordMissing
+            promptGuidedDraft(
+                prefill = prefill,
+                flagPassword = flagPassword,
+                existingConnections = existingConnections,
+                p = p,
+                askOptional = false,
+            )
         }
 
-    return reviewTestAndSave(draft, showReviewInitial, service, p)
+    return reviewTestAndSave(draft, service, p)
 }
 
 private suspend fun reviewTestAndSave(
     draft: SetupDraft,
-    initialShowReview: Boolean,
     service: SafeDbService,
     p: Prompter,
 ): Int {
-    var showReview = initialShowReview
+    val fetchConnections: suspend () -> List<ConnectionDef> = { service.listConnections() }
+    var showReview = true
     while (true) {
         if (showReview) {
             printReviewSummary(draft, p)
-            if (promptReviewAction(draft, service.listConnections(), p)) {
+            if (promptReviewAction(draft, fetchConnections, p)) {
                 showReview = true
                 continue
             }
@@ -126,10 +122,10 @@ private suspend fun reviewTestAndSave(
         if (testError != null) {
             val message = testError.message ?: testError.toString()
             p.error("Connection test failed: $message")
-            p.say(p.style.dim(failureTip(message, draft.dialect)))
+            p.say(p.style.dim(failureTip(message, draft.dialect, draft.transport)))
             when (promptFailureAction(p)) {
                 FailureAction.EditAndRetry -> {
-                    promptEditField(draft, service.listConnections(), p)
+                    promptEditField(draft, fetchConnections, p)
                     showReview = true
                 }
                 FailureAction.RetrySame -> showReview = false
@@ -340,6 +336,9 @@ private fun promptGuidedDraft(
         if (dialect == Dialect.Oracle && transport != TransportSecurityMode.Disabled) {
             prefill.oracleWallet ?: promptOracleWallet(p)
         } else {
+            if (prefill.oracleWallet != null) {
+                p.warn("Note: --oracle-wallet is ignored unless Oracle TCPS transport is enabled.")
+            }
             null
         }
 
@@ -487,7 +486,12 @@ private fun promptTransport(
     val defaultIndex = options.indexOfFirst { it.value == preferredMode } + 1
     val defaultOption = options[defaultIndex - 1]
     val hostNote =
-        if (local) "local host: disabled default" else "remote host: verify-identity recommended"
+        if (local) {
+            if (defaultMode == null) "local host: disabled default"
+            else "local host; keeping current selection on Enter"
+        } else {
+            "remote host: verify-identity recommended"
+        }
 
     p.section("Transport security (TLS) for ${dialect.displayName()}", hostNote)
     options.forEachIndexed { index, option ->
@@ -568,9 +572,9 @@ private fun printReviewSummary(draft: SetupDraft, p: Prompter) {
     p.say("  Password:  ${passwordSourceLabel(draft.passwordSource)}")
 }
 
-private fun promptReviewAction(
+private suspend fun promptReviewAction(
     draft: SetupDraft,
-    existingConnections: List<ConnectionDef>,
+    fetchConnections: suspend () -> List<ConnectionDef>,
     p: Prompter,
 ): Boolean {
     while (true) {
@@ -580,7 +584,7 @@ private fun promptReviewAction(
             "yes" -> return false
             "e",
             "edit" -> {
-                promptEditField(draft, existingConnections, p)
+                promptEditField(draft, fetchConnections, p)
                 return true
             }
             "n",
@@ -611,96 +615,113 @@ private fun promptFailureAction(p: Prompter): FailureAction {
     )
 }
 
-private fun promptEditField(
+private suspend fun promptEditField(
     draft: SetupDraft,
-    existingConnections: List<ConnectionDef>,
+    fetchConnections: suspend () -> List<ConnectionDef>,
     p: Prompter,
 ) {
     val showWallet =
         draft.dialect == Dialect.Oracle && draft.transport != TransportSecurityMode.Disabled
     val showClearParams = draft.driverProperties.isNotEmpty()
+    val availableFields = buildList {
+        add(EditField.Done)
+        add(EditField.Dialect)
+        add(EditField.Host)
+        add(EditField.Port)
+        add(EditField.Database)
+        add(EditField.Username)
+        add(EditField.Name)
+        add(EditField.Transport)
+        add(EditField.Password)
+        if (showWallet) add(EditField.OracleWallet)
+        if (showClearParams) add(EditField.ClearParams)
+    }
+
     p.say("")
     p.say(p.style.bold("Edit which field?"))
-    p.say("  ${p.style.accent("1)")} Dialect   ${p.style.dim("(${draft.dialect.displayName()})")}")
-    p.say("  ${p.style.accent("2)")} Host      ${p.style.dim("(${draft.host})")}")
-    p.say("  ${p.style.accent("3)")} Port      ${p.style.dim("(${draft.port})")}")
     p.say(
-        "  ${p.style.accent("4)")} ${databaseFieldName(draft.dialect).padEnd(9)} ${p.style.dim("(${draft.database})")}",
-    )
-    p.say("  ${p.style.accent("5)")} Username  ${p.style.dim("(${draft.username})")}")
-    p.say("  ${p.style.accent("6)")} Name      ${p.style.dim("(${draft.name})")}")
-    p.say(
-        "  ${p.style.accent("7)")} Transport ${p.style.dim("(${transportFlag(draft.transport)})")}",
+        "  ${p.style.accent("${EditField.Dialect.key})")} Dialect   ${p.style.dim("(${draft.dialect.displayName()})")}",
     )
     p.say(
-        "  ${p.style.accent("8)")} Password  ${p.style.dim(passwordSourceLabel(draft.passwordSource))}",
+        "  ${p.style.accent("${EditField.Host.key})")} Host      ${p.style.dim("(${draft.host})")}",
+    )
+    p.say(
+        "  ${p.style.accent("${EditField.Port.key})")} Port      ${p.style.dim("(${draft.port})")}",
+    )
+    p.say(
+        "  ${p.style.accent("${EditField.Database.key})")} ${databaseFieldName(draft.dialect).padEnd(9)} ${p.style.dim("(${draft.database})")}",
+    )
+    p.say(
+        "  ${p.style.accent("${EditField.Username.key})")} Username  ${p.style.dim("(${draft.username})")}",
+    )
+    p.say(
+        "  ${p.style.accent("${EditField.Name.key})")} Name      ${p.style.dim("(${draft.name})")}",
+    )
+    p.say(
+        "  ${p.style.accent("${EditField.Transport.key})")} Transport ${p.style.dim("(${transportFlag(draft.transport)})")}",
+    )
+    p.say(
+        "  ${p.style.accent("${EditField.Password.key})")} Password  ${p.style.dim(passwordSourceLabel(draft.passwordSource))}",
     )
     if (showWallet) {
         p.say(
-            "  ${p.style.accent("9)")} Oracle wallet ${p.style.dim("(${draft.oracleWallet.orEmpty()})")}",
+            "  ${p.style.accent("${EditField.OracleWallet.key})")} Oracle wallet ${p.style.dim("(${draft.oracleWallet.orEmpty()})")}",
         )
     }
     if (showClearParams) {
         p.say(
-            "  ${p.style.accent("c)")} Clear URL parameters ${p.style.dim("(${draft.driverProperties.size})")}",
+            "  ${p.style.accent("${EditField.ClearParams.key})")} Clear URL parameters ${p.style.dim("(${draft.driverProperties.size})")}",
         )
     }
-    p.say("  ${p.style.accent("0)")} Done")
+    p.say("  ${p.style.accent("${EditField.Done.key})")} Done")
 
     while (true) {
-        when (p.readLine("Field [0]: ").trim().lowercase()) {
-            "",
-            "0",
-            "done" -> return
-            "1",
-            "dialect" -> {
+        val raw = p.readLine("Field [${EditField.Done.key}]: ").trim()
+        val field =
+            if (raw.isEmpty()) EditField.Done else availableFields.firstOrNull { it.matches(raw) }
+        if (field == null) {
+            p.warn("Choose a field number or ${EditField.Done.key} to return.")
+            continue
+        }
+        when (field) {
+            EditField.Done -> return
+            EditField.Dialect -> {
                 editDialect(draft, p)
                 return
             }
-            "2",
-            "host" -> {
+            EditField.Host -> {
                 draft.host = promptHost(draft.dialect, defaultHost = draft.host, p = p)
                 if (draft.transport == TransportSecurityMode.Disabled && !isLocalHost(draft.host)) {
                     p.warn(
-                        "Note: transport is currently disabled for a non-local host; consider updating Transport (7).",
+                        "Note: transport is currently disabled for a non-local host; consider updating Transport (${EditField.Transport.key}).",
                     )
                 }
                 return
             }
-            "3",
-            "port" -> {
+            EditField.Port -> {
                 draft.port = promptPort(draft.dialect, defaultPort = draft.port, p = p)
                 return
             }
-            "4",
-            "database",
-            "service",
-            "service name" -> {
+            EditField.Database -> {
                 draft.database = promptDatabase(draft.dialect, p, defaultDatabase = draft.database)
                 return
             }
-            "5",
-            "username",
-            "user" -> {
+            EditField.Username -> {
                 draft.username = promptUsername(p, defaultUsername = draft.username)
                 return
             }
-            "6",
-            "name" -> {
+            EditField.Name -> {
                 draft.name =
                     promptConnectionName(
                         database = draft.database,
                         host = draft.host,
-                        existingConnections = existingConnections,
+                        existingConnections = fetchConnections(),
                         p = p,
                         currentName = draft.name,
                     )
                 return
             }
-            "7",
-            "transport",
-            "tls",
-            "ssl" -> {
+            EditField.Transport -> {
                 draft.transport =
                     promptTransport(
                         dialect = draft.dialect,
@@ -720,37 +741,21 @@ private fun promptEditField(
                 }
                 return
             }
-            "8",
-            "password" -> {
+            EditField.Password -> {
                 val (password, source) = promptPassword(p)
                 draft.password = password
                 draft.passwordSource = source
                 return
             }
-            "9",
-            "wallet",
-            "oracle wallet",
-            "oracle-wallet" -> {
-                if (!showWallet) {
-                    p.warn("Choose a field number or 0 to return.")
-                } else {
-                    draft.oracleWallet = promptOracleWallet(p, defaultWallet = draft.oracleWallet)
-                    return
-                }
+            EditField.OracleWallet -> {
+                draft.oracleWallet = promptOracleWallet(p, defaultWallet = draft.oracleWallet)
+                return
             }
-            "c",
-            "clear",
-            "params",
-            "parameters" -> {
-                if (!showClearParams) {
-                    p.warn("Choose a field number or 0 to return.")
-                } else {
-                    draft.driverProperties = emptyList()
-                    p.say(p.style.dim("Cleared URL driver parameters."))
-                    return
-                }
+            EditField.ClearParams -> {
+                draft.driverProperties = emptyList()
+                p.say(p.style.dim("Cleared URL driver parameters."))
+                return
             }
-            else -> p.warn("Choose a field number or 0 to return.")
         }
     }
 }
@@ -815,7 +820,7 @@ private fun databaseFieldLabel(dialect: Dialect): String =
 private fun transportDisplay(dialect: Dialect, mode: TransportSecurityMode): String {
     val displayed = displayedTransportMode(dialect, mode)
     val label = transportOptionsFor(dialect).first { it.value == displayed }.label
-    return "${transportFlag(mode)} — $label"
+    return "${transportFlag(displayed)} — $label"
 }
 
 private fun passwordSourceLabel(source: PasswordSource): String =

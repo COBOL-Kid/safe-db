@@ -174,9 +174,20 @@ class McpCliConnectionsTest {
             val nonTtyIo = BufferCliIo()
             val nonTtyCommand =
                 parseMcpArgs(validNonInteractiveAddArgs(passwordFile) + arrayOf("--name", "   "))
-            assertEquals(2, executeMcpCommand(nonTtyCommand, nonTtyService, nonTtyIo, tty = false))
+            assertEquals(
+                2,
+                executeMcpCommand(
+                    nonTtyCommand,
+                    nonTtyService,
+                    nonTtyIo,
+                    tty = false,
+                    envBackend = null,
+                ),
+            )
             assertTrue(nonTtyIo.stderr.toString().contains("Invalid --name: cannot be blank"))
             assertFalse(nonTtyIo.stderr.toString().contains("secret"))
+            assertTrue(nonTtyIo.prompts.isEmpty())
+            assertTrue(nonTtyIo.passwordPrompts.isEmpty())
             assertTrue(nonTtyService.connections.isEmpty())
             assertNull(nonTtyService.tested)
 
@@ -202,11 +213,169 @@ class McpCliConnectionsTest {
                         "disabled",
                     ),
                 )
-            assertEquals(2, executeMcpCommand(ttyCommand, ttyService, ttyIo, tty = true))
+            assertEquals(
+                2,
+                executeMcpCommand(ttyCommand, ttyService, ttyIo, tty = true, envBackend = null),
+            )
             assertTrue(ttyIo.stderr.toString().contains("Invalid --name: cannot be blank"))
             assertFalse(ttyIo.stderr.toString().contains("secret"))
+            assertTrue(ttyIo.prompts.isEmpty())
+            assertTrue(ttyIo.passwordPrompts.isEmpty())
             assertTrue(ttyService.connections.isEmpty())
             assertNull(ttyService.tested)
+        }
+    }
+
+    @Test
+    fun blankHostDatabaseUsernameAndOracleWalletFlagsAreRejectedWithoutPromptingTestingOrSaving():
+        Unit = runBlocking {
+        data class BlankFlagCase(
+            val flag: String,
+            val nonTtyArgs: (java.nio.file.Path) -> Array<String>,
+            val ttyArgs: Array<String>,
+        )
+
+        val cases =
+            listOf(
+                BlankFlagCase(
+                    flag = "--host",
+                    nonTtyArgs = { passwordFile ->
+                        validNonInteractiveAddArgs(passwordFile) + arrayOf("--host", "   ")
+                    },
+                    ttyArgs =
+                        arrayOf(
+                            "connections",
+                            "add",
+                            "--dialect",
+                            "postgres",
+                            "--host",
+                            "   ",
+                            "--database",
+                            "app",
+                            "--username",
+                            "readonly",
+                            "--transport",
+                            "disabled",
+                        ),
+                ),
+                BlankFlagCase(
+                    flag = "--database",
+                    nonTtyArgs = { passwordFile ->
+                        validNonInteractiveAddArgs(passwordFile) + arrayOf("--database", "   ")
+                    },
+                    ttyArgs =
+                        arrayOf(
+                            "connections",
+                            "add",
+                            "--dialect",
+                            "postgres",
+                            "--host",
+                            "localhost",
+                            "--database",
+                            "   ",
+                            "--username",
+                            "readonly",
+                            "--transport",
+                            "disabled",
+                        ),
+                ),
+                BlankFlagCase(
+                    flag = "--username",
+                    nonTtyArgs = { passwordFile ->
+                        validNonInteractiveAddArgs(passwordFile) + arrayOf("--username", "   ")
+                    },
+                    ttyArgs =
+                        arrayOf(
+                            "connections",
+                            "add",
+                            "--dialect",
+                            "postgres",
+                            "--host",
+                            "localhost",
+                            "--database",
+                            "app",
+                            "--username",
+                            "   ",
+                            "--transport",
+                            "disabled",
+                        ),
+                ),
+                BlankFlagCase(
+                    flag = "--oracle-wallet",
+                    nonTtyArgs = { passwordFile ->
+                        validNonInteractiveAddArgs(passwordFile, dialect = "oracle") +
+                            arrayOf("--transport", "verify-identity", "--oracle-wallet", "   ")
+                    },
+                    ttyArgs =
+                        arrayOf(
+                            "connections",
+                            "add",
+                            "--dialect",
+                            "oracle",
+                            "--host",
+                            "db.oracle.com",
+                            "--database",
+                            "FREEPDB1",
+                            "--username",
+                            "scott",
+                            "--transport",
+                            "verify-identity",
+                            "--oracle-wallet",
+                            "   ",
+                        ),
+                ),
+            )
+
+        withTempDir { directory ->
+            val passwordFile = writeOwnerOnlyPasswordFile(directory, "secret")
+            cases.forEach { case ->
+                val nonTtyService = RecordingSafeDbService()
+                val nonTtyIo = BufferCliIo()
+                val nonTtyCommand = parseMcpArgs(case.nonTtyArgs(passwordFile))
+                assertEquals(
+                    2,
+                    executeMcpCommand(
+                        nonTtyCommand,
+                        nonTtyService,
+                        nonTtyIo,
+                        tty = false,
+                        envBackend = null,
+                    ),
+                    "Expected exit 2 for non-TTY ${case.flag}",
+                )
+                assertTrue(
+                    nonTtyIo.stderr.toString().contains("Invalid ${case.flag}"),
+                    "Expected Invalid ${case.flag} in stderr: ${nonTtyIo.stderr}",
+                )
+                assertFalse(nonTtyIo.stderr.toString().contains("secret"))
+                assertTrue(nonTtyIo.prompts.isEmpty())
+                assertTrue(nonTtyIo.passwordPrompts.isEmpty())
+                assertTrue(nonTtyService.connections.isEmpty())
+                assertNull(nonTtyService.tested)
+
+                val ttyService = RecordingSafeDbService()
+                val ttyIo = BufferCliIo()
+                val ttyCommand = parseMcpArgs(case.ttyArgs)
+                assertEquals(
+                    2,
+                    executeMcpCommand(
+                        ttyCommand,
+                        ttyService,
+                        ttyIo,
+                        tty = true,
+                        envBackend = null,
+                    ),
+                    "Expected exit 2 for TTY ${case.flag}",
+                )
+                assertTrue(
+                    ttyIo.stderr.toString().contains("Invalid ${case.flag}"),
+                    "Expected Invalid ${case.flag} in stderr: ${ttyIo.stderr}",
+                )
+                assertTrue(ttyIo.prompts.isEmpty())
+                assertTrue(ttyIo.passwordPrompts.isEmpty())
+                assertTrue(ttyService.connections.isEmpty())
+                assertNull(ttyService.tested)
+            }
         }
     }
 
@@ -251,7 +420,16 @@ class McpCliConnectionsTest {
                         passwordFile.toString(),
                     ),
                 )
-            assertEquals(1, executeMcpCommand(explicitCommand, service, explicitIo, tty = false))
+            assertEquals(
+                1,
+                executeMcpCommand(
+                    explicitCommand,
+                    service,
+                    explicitIo,
+                    tty = false,
+                    envBackend = null,
+                ),
+            )
             assertTrue(
                 explicitIo.stderr
                     .toString()
@@ -284,7 +462,13 @@ class McpCliConnectionsTest {
                 )
             assertEquals(
                 1,
-                executeMcpCommand(defaultNameCommand, service, defaultNameIo, tty = false),
+                executeMcpCommand(
+                    defaultNameCommand,
+                    service,
+                    defaultNameIo,
+                    tty = false,
+                    envBackend = null,
+                ),
             )
             assertTrue(
                 defaultNameIo.stderr

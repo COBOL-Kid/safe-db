@@ -41,7 +41,7 @@ internal class Prompter(
                 return it
             }
             val failure = result.exceptionOrNull()!!
-            error(failure.message!!)
+            error(failure.message ?: failure.toString())
         }
     }
 

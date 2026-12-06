@@ -128,7 +128,7 @@ class McpCliTest {
             val service = RecordingSafeDbService()
             val io = BufferCliIo()
 
-            assertEquals(2, executeMcpCommand(command, service, io, tty = false))
+            assertEquals(2, executeMcpCommand(command, service, io, tty = false, envBackend = null))
             assertTrue(service.connections.isEmpty())
             assertTrue(io.stderr.toString().contains("Unknown transport 'opportunistic'"))
             assertFalse(io.stderr.toString().contains("secret"))
@@ -165,7 +165,7 @@ class McpCliTest {
                     ),
                 )
 
-            assertEquals(0, executeMcpCommand(command, service, io, tty = false))
+            assertEquals(0, executeMcpCommand(command, service, io, tty = false, envBackend = null))
             assertEquals(1, service.connections.size)
             val def = service.connections.single()
             assertEquals("Tailscale mysql", def.name)
@@ -205,7 +205,7 @@ class McpCliTest {
                     ),
                 )
 
-            assertEquals(1, executeMcpCommand(command, service, io, tty = false))
+            assertEquals(1, executeMcpCommand(command, service, io, tty = false, envBackend = null))
             assertTrue(service.connections.isEmpty())
             assertTrue(io.stderr.toString().contains("connection refused"))
         }
@@ -226,7 +226,16 @@ class McpCliTest {
                     "readonly",
                 ),
             )
-        assertEquals(2, executeMcpCommand(command, RecordingSafeDbService(), io, tty = false))
+        assertEquals(
+            2,
+            executeMcpCommand(
+                command,
+                RecordingSafeDbService(),
+                io,
+                tty = false,
+                envBackend = null,
+            ),
+        )
         assertTrue(io.stderr.toString().contains("--password-file"))
     }
 
@@ -236,7 +245,13 @@ class McpCliTest {
         val io = ScriptedCliIo { eofAt("Choice [1]: ") }
         assertEquals(
             130,
-            executeMcpCommand(parseMcpArgs(arrayOf("setup")), service, io, tty = true),
+            executeMcpCommand(
+                parseMcpArgs(arrayOf("setup")),
+                service,
+                io,
+                tty = true,
+                envBackend = null,
+            ),
         )
         io.assertExhausted()
         assertTrue(service.connections.isEmpty())
@@ -268,7 +283,10 @@ class McpCliTest {
                     "disabled",
                 ),
             )
-        assertEquals(130, executeMcpCommand(command, passwordService, passwordIo, tty = true))
+        assertEquals(
+            130,
+            executeMcpCommand(command, passwordService, passwordIo, tty = true, envBackend = null),
+        )
         passwordIo.assertExhausted()
         assertTrue(passwordService.connections.isEmpty())
         assertEquals(null, passwordService.tested)
@@ -279,7 +297,10 @@ class McpCliTest {
     @Test
     fun interactiveAddWithFlagsTestsThenSavesWithoutLeakingPassword() = runBlocking {
         val service = RecordingSafeDbService()
-        val io = ScriptedCliIo { secret("Password (input hidden): ", "tty-secret") }
+        val io = ScriptedCliIo {
+            secret("Password (input hidden): ", "tty-secret")
+            "Test and save?" answers ""
+        }
         val command =
             parseMcpArgs(
                 arrayOf(
@@ -301,7 +322,7 @@ class McpCliTest {
                 ),
             )
 
-        assertEquals(0, executeMcpCommand(command, service, io, tty = true))
+        assertEquals(0, executeMcpCommand(command, service, io, tty = true, envBackend = null))
         io.assertExhausted()
         assertEquals(1, service.connections.size)
         val def = service.connections.single()
@@ -329,7 +350,7 @@ class McpCliTest {
                     "readonly",
                 ),
             )
-        assertEquals(2, executeMcpCommand(command, service, io, tty = false))
+        assertEquals(2, executeMcpCommand(command, service, io, tty = false, envBackend = null))
         assertTrue(service.connections.isEmpty())
         assertTrue(io.stderr.toString().contains("Unknown dialect 'sqlite'"))
     }
@@ -346,7 +367,7 @@ class McpCliTest {
                         arrayOf("--transport", "verify-identity"),
                 )
 
-            assertEquals(2, executeMcpCommand(secure, service, io, tty = false))
+            assertEquals(2, executeMcpCommand(secure, service, io, tty = false, envBackend = null))
             assertTrue(service.connections.isEmpty())
             assertTrue(io.stderr.toString().contains("--oracle-wallet"))
             assertFalse(io.stderr.toString().contains("oracle-secret"))
@@ -357,7 +378,10 @@ class McpCliTest {
                     validNonInteractiveAddArgs(passwordFile, dialect = "oracle") +
                         arrayOf("--transport", "disabled"),
                 )
-            assertEquals(0, executeMcpCommand(disabled, service, disabledIo, tty = false))
+            assertEquals(
+                0,
+                executeMcpCommand(disabled, service, disabledIo, tty = false, envBackend = null),
+            )
             assertEquals(null, service.connections.single().transportSecurity.oracleWalletLocation)
         }
     }
@@ -374,7 +398,7 @@ class McpCliTest {
                         arrayOf("--transport", "verify-identity", "--oracle-wallet", "/abs/path"),
                 )
 
-            assertEquals(0, executeMcpCommand(command, service, io, tty = false))
+            assertEquals(0, executeMcpCommand(command, service, io, tty = false, envBackend = null))
             val saved = service.connections.single()
             assertEquals("/abs/path", saved.transportSecurity.oracleWalletLocation)
             assertEquals(TransportSecurityMode.VerifyIdentity, saved.transportSecurity.mode)
@@ -391,7 +415,7 @@ class McpCliTest {
             val io = BufferCliIo()
             val command = parseMcpArgs(validNonInteractiveAddArgs(passwordFile, dialect = "db2"))
 
-            assertEquals(0, executeMcpCommand(command, service, io, tty = false))
+            assertEquals(0, executeMcpCommand(command, service, io, tty = false, envBackend = null))
             val saved = service.connections.single()
             assertEquals(Dialect.Db2, saved.dialect)
             assertEquals(50000, saved.port)
@@ -406,7 +430,13 @@ class McpCliTest {
                 )
             assertEquals(
                 0,
-                executeMcpCommand(secure, RecordingSafeDbService(), secureIo, tty = false),
+                executeMcpCommand(
+                    secure,
+                    RecordingSafeDbService(),
+                    secureIo,
+                    tty = false,
+                    envBackend = null,
+                ),
             )
         }
     }
@@ -432,7 +462,7 @@ class McpCliTest {
                     ),
                 )
 
-            assertEquals(0, executeMcpCommand(command, service, io, tty = false))
+            assertEquals(0, executeMcpCommand(command, service, io, tty = false, envBackend = null))
             val saved = service.connections.single()
             assertEquals("inventory", saved.name)
             assertEquals("localhost", saved.host)
@@ -465,7 +495,7 @@ class McpCliTest {
                     ),
                 )
 
-            assertEquals(0, executeMcpCommand(command, service, io, tty = false))
+            assertEquals(0, executeMcpCommand(command, service, io, tty = false, envBackend = null))
             val saved = service.connections.single()
             assertEquals("db.example.com", saved.host)
             assertEquals(TransportSecurityMode.VerifyIdentity, saved.transportSecurity.mode)
@@ -489,6 +519,7 @@ class McpCliTest {
                     RecordingSafeDbService(),
                     multilineIo,
                     tty = false,
+                    envBackend = null,
                 ),
             )
             assertTrue(multilineIo.stderr.toString().contains("exactly one line"))
@@ -508,6 +539,7 @@ class McpCliTest {
                         RecordingSafeDbService(),
                         permissionsIo,
                         tty = false,
+                        envBackend = null,
                     ),
                 )
                 assertTrue(permissionsIo.stderr.toString().contains("owner-only"))
@@ -612,7 +644,10 @@ class McpCliTest {
                 )
 
             try {
-                assertEquals(0, executeMcpCommand(command, service, io, tty = false))
+                assertEquals(
+                    0,
+                    executeMcpCommand(command, service, io, tty = false, envBackend = null),
+                )
                 val saved = inner.listConnections().single()
                 assertEquals("File store", saved.name)
                 assertEquals(
@@ -670,7 +705,13 @@ class McpCliTest {
         val ttyService = RecordingSafeDbService()
         assertEquals(
             0,
-            executeMcpCommand(parseMcpArgs(arrayOf("setup")), ttyService, ttyIo, tty = true),
+            executeMcpCommand(
+                parseMcpArgs(arrayOf("setup")),
+                ttyService,
+                ttyIo,
+                tty = true,
+                envBackend = null,
+            ),
         )
         ttyIo.assertExhausted()
         val saved = ttyService.connections.single()
@@ -706,6 +747,7 @@ class McpCliTest {
                 badPortService,
                 badPortIo,
                 tty = true,
+                envBackend = null,
             ),
         )
         badPortIo.assertExhausted()
@@ -736,7 +778,7 @@ class McpCliTest {
                     ),
                 )
 
-            assertEquals(0, executeMcpCommand(command, service, io, tty = true))
+            assertEquals(0, executeMcpCommand(command, service, io, tty = true, envBackend = null))
             val saved = service.connections.single()
             assertEquals(Dialect.MySql, saved.dialect)
             assertEquals("localhost", saved.host)
@@ -750,7 +792,16 @@ class McpCliTest {
 
             val failingService = RecordingSafeDbService().apply { testError = "connection refused" }
             val failingIo = BufferCliIo()
-            assertEquals(1, executeMcpCommand(command, failingService, failingIo, tty = true))
+            assertEquals(
+                1,
+                executeMcpCommand(
+                    command,
+                    failingService,
+                    failingIo,
+                    tty = true,
+                    envBackend = null,
+                ),
+            )
             assertTrue(failingService.connections.isEmpty())
             assertTrue(failingIo.prompts.isEmpty())
             assertTrue(failingIo.stderr.toString().contains("connection refused"))
@@ -779,7 +830,16 @@ class McpCliTest {
                         passwordFile.toString(),
                     ),
                 )
-            assertEquals(0, executeMcpCommand(oracleCommand, oracleService, oracleIo, tty = true))
+            assertEquals(
+                0,
+                executeMcpCommand(
+                    oracleCommand,
+                    oracleService,
+                    oracleIo,
+                    tty = true,
+                    envBackend = null,
+                ),
+            )
             oracleIo.assertExhausted()
             assertEquals(
                 "/wallets/ora",
@@ -795,7 +855,7 @@ class McpCliTest {
         val io = BufferCliIo()
         val command = parseMcpArgs(arrayOf("setup", "--password-file", "relative/bad.pw"))
 
-        assertEquals(2, executeMcpCommand(command, service, io, tty = true))
+        assertEquals(2, executeMcpCommand(command, service, io, tty = true, envBackend = null))
         assertTrue(io.prompts.isEmpty())
         assertTrue(io.passwordPrompts.isEmpty())
         assertEquals("", io.stdout.toString())
@@ -827,7 +887,10 @@ class McpCliTest {
                         passwordFile.toString(),
                     ),
                 )
-            assertEquals(0, executeMcpCommand(pgCmd, pgService, BufferCliIo(), tty = false))
+            assertEquals(
+                0,
+                executeMcpCommand(pgCmd, pgService, BufferCliIo(), tty = false, envBackend = null),
+            )
             assertEquals(Dialect.Postgres, pgService.connections.single().dialect)
             assertEquals(
                 TransportSecurityMode.EncryptOnly,
@@ -851,7 +914,16 @@ class McpCliTest {
                         passwordFile.toString(),
                     ),
                 )
-            assertEquals(0, executeMcpCommand(mssqlCmd, mssqlService, BufferCliIo(), tty = false))
+            assertEquals(
+                0,
+                executeMcpCommand(
+                    mssqlCmd,
+                    mssqlService,
+                    BufferCliIo(),
+                    tty = false,
+                    envBackend = null,
+                ),
+            )
             assertEquals(Dialect.Mssql, mssqlService.connections.single().dialect)
             assertEquals(
                 TransportSecurityMode.VerifyIdentity,
@@ -877,7 +949,16 @@ class McpCliTest {
                         passwordFile.toString(),
                     ),
                 )
-            assertEquals(0, executeMcpCommand(oracleCmd, oracleService, BufferCliIo(), tty = false))
+            assertEquals(
+                0,
+                executeMcpCommand(
+                    oracleCmd,
+                    oracleService,
+                    BufferCliIo(),
+                    tty = false,
+                    envBackend = null,
+                ),
+            )
             assertEquals(Dialect.Oracle, oracleService.connections.single().dialect)
             assertEquals(
                 TransportSecurityMode.VerifyCa,
@@ -903,7 +984,13 @@ class McpCliTest {
                 )
             assertEquals(
                 2,
-                executeMcpCommand(badHostCmd, RecordingSafeDbService(), badHostIo, tty = false),
+                executeMcpCommand(
+                    badHostCmd,
+                    RecordingSafeDbService(),
+                    badHostIo,
+                    tty = false,
+                    envBackend = null,
+                ),
             )
             assertTrue(badHostIo.stderr.toString().contains("Invalid --host"))
         }

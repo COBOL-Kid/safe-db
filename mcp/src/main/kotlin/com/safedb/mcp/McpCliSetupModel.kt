@@ -1,6 +1,6 @@
 package com.safedb.mcp
 
-import com.safedb.connection.DIALECTS
+import com.safedb.connection.defaultPortFor
 import com.safedb.connection.inferLocation
 import com.safedb.connection.normalizedTransportMode
 import com.safedb.connection.transportPresetForLocation
@@ -26,6 +26,26 @@ internal enum class SetupField(val flag: String) {
     USERNAME("--username"),
     WALLET("--oracle-wallet"),
     PASSWORD("--password-file"),
+}
+
+internal enum class EditField(
+    val key: String,
+    val aliases: Set<String> = emptySet(),
+) {
+    Done("0", setOf("done")),
+    Dialect("1", setOf("dialect")),
+    Host("2", setOf("host")),
+    Port("3", setOf("port")),
+    Database("4", setOf("database", "service", "service name")),
+    Username("5", setOf("username", "user")),
+    Name("6", setOf("name")),
+    Transport("7", setOf("transport", "tls", "ssl")),
+    Password("8", setOf("password")),
+    OracleWallet("9", setOf("wallet", "oracle wallet", "oracle-wallet")),
+    ClearParams("c", setOf("clear", "params", "parameters"));
+
+    fun matches(raw: String): Boolean =
+        raw.equals(key, ignoreCase = true) || aliases.any { it.equals(raw, ignoreCase = true) }
 }
 
 internal data class ResolvedAddFlags(
@@ -193,9 +213,6 @@ internal fun transportFlag(mode: TransportSecurityMode): String =
         TransportSecurityMode.VerifyIdentity -> "verify-identity"
     }
 
-internal fun defaultPortFor(dialect: Dialect): Int =
-    DIALECTS.first { it.value == dialect }.defaultPort
-
 internal fun requireValidHostFlag(dialect: Dialect?, host: String): String {
     validateConnectionHost(dialect, host).exceptionOrNull()?.let {
         throw McpCliUsageException("Invalid --host: ${it.message}")
@@ -229,15 +246,18 @@ internal fun resolveAddFlags(flags: ConnectionAddFlags): ResolvedAddFlags {
                     "Unknown transport '$raw'; expected disabled, encrypt-only, verify-ca, or verify-identity",
                 )
         }
-    val host =
-        flags.host?.trim()?.takeIf { it.isNotEmpty() }?.let { requireValidHostFlag(dialect, it) }
-    val database =
-        flags.database
-            ?.trim()
-            ?.takeIf { it.isNotEmpty() }
-            ?.let { requireValidDatabaseFlag(dialect, it) }
-    val username = flags.username?.trim()?.takeIf { it.isNotEmpty() }
-    val oracleWallet = flags.oracleWallet?.trim()?.takeIf { it.isNotEmpty() }
+    val host = flags.host?.let { requireValidHostFlag(dialect, it.trim()) }
+    val database = flags.database?.let { requireValidDatabaseFlag(dialect, it.trim()) }
+    val username =
+        flags.username?.let {
+            it.trim().ifEmpty { throw McpCliUsageException("Invalid --username: cannot be blank") }
+        }
+    val oracleWallet =
+        flags.oracleWallet?.let {
+            it.trim().ifEmpty {
+                throw McpCliUsageException("Invalid --oracle-wallet: cannot be blank")
+            }
+        }
     return ResolvedAddFlags(
         name = name,
         dialect = dialect,
@@ -291,23 +311,39 @@ internal fun formatPreservedParamsSummary(properties: List<DriverProperty>): Str
     return "${properties.size} preserved from URL ($preview)"
 }
 
-internal fun failureTip(message: String, dialect: Dialect): String {
+internal fun failureTip(
+    message: String,
+    dialect: Dialect,
+    transport: TransportSecurityMode = TransportSecurityMode.VerifyIdentity,
+): String {
     val lower = message.lowercase()
     return when {
         "authentication failed" in lower ||
             "password" in lower ||
             "access denied" in lower ||
-            "login failed" in lower -> "Tip: Check Username (5) and Password (8)."
+            "login failed" in lower ->
+            "Tip: Check Username (${EditField.Username.key}) and Password (${EditField.Password.key})."
         "tls" in lower ||
             "ssl" in lower ||
             "handshake" in lower ||
             "certificate" in lower ||
             "wallet" in lower ->
-            if (dialect == Dialect.Oracle) {
-                "Tip: Check Transport (7) and Oracle wallet (9)."
-            } else {
-                "Tip: Check Transport (7) — e.g. try disabled for local servers or verify-ca if hostname verification fails."
+            when (dialect) {
+                Dialect.Oracle ->
+                    if (transport == TransportSecurityMode.Disabled) {
+                        "Tip: Check Transport (${EditField.Transport.key}) to enable TCPS and configure an Oracle wallet."
+                    } else {
+                        "Tip: Check Transport (${EditField.Transport.key}) and Oracle wallet (${EditField.OracleWallet.key})."
+                    }
+                Dialect.Mssql ->
+                    "Tip: Check Transport (${EditField.Transport.key}) — e.g. try disabled for local servers or encrypt-only if certificate verification fails."
+                Dialect.Db2 ->
+                    "Tip: Check Transport (${EditField.Transport.key}) — e.g. try disabled for local servers, or ensure the server certificate is trusted by the JVM."
+                Dialect.Postgres,
+                Dialect.MySql ->
+                    "Tip: Check Transport (${EditField.Transport.key}) — e.g. try disabled for local servers or verify-ca if hostname verification fails."
             }
-        else -> "Tip: Check Host (2), Port (3), and ensure the database server is reachable."
+        else ->
+            "Tip: Check Host (${EditField.Host.key}), Port (${EditField.Port.key}), and ensure the database server is reachable."
     }
 }

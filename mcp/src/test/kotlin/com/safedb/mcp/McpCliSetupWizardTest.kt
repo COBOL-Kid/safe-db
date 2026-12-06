@@ -602,9 +602,12 @@ class McpCliSetupWizardTest {
     }
 
     @Test
-    fun onlyPasswordMissingSkipsReviewAndTestsImmediately() = runBlocking {
+    fun onlyPasswordMissingShowsReviewIncludingAutoDisambiguatedName() = runBlocking {
         val service = RecordingSafeDbService()
-        val io = ScriptedCliIo { secret("Password (input hidden): ", "fast-secret") }
+        val io = ScriptedCliIo {
+            secret("Password (input hidden): ", "fast-secret")
+            "Test and save?" answers ""
+        }
 
         val exitCode =
             addConnection(
@@ -627,7 +630,40 @@ class McpCliSetupWizardTest {
         assertEquals("app", saved.name)
         assertEquals(TransportSecurityMode.Disabled, saved.transportSecurity.mode)
         assertEquals("fast-secret", service.passwords[saved.id])
-        assertFalse(io.stdout.toString().contains("Review connection:"))
+        assertTrue(io.stdout.toString().contains("Review connection:"))
+
+        val collisionService =
+            RecordingSafeDbService().apply {
+                connections += sampleMcpConnection(id = "c1", name = "app")
+            }
+        val collisionIo = ScriptedCliIo {
+            secret("Password (input hidden): ", "fast-secret")
+            "Test and save?" answers ""
+        }
+
+        val collisionExit =
+            addConnection(
+                flags =
+                    ConnectionAddFlags(
+                        dialect = "postgres",
+                        database = "app",
+                        username = "readonly",
+                    ),
+                service = collisionService,
+                io = collisionIo,
+                tty = true,
+                envBackend = null,
+            )
+        collisionIo.assertExhausted()
+        assertEquals(0, collisionExit)
+        val disambiguated = collisionService.connections.last()
+        assertEquals("app (localhost)", disambiguated.name)
+        assertEquals("fast-secret", collisionService.passwords[disambiguated.id])
+        val collisionOut = collisionIo.stdout.toString()
+        assertTrue(collisionOut.contains("Review connection:"))
+        val reviewSection =
+            collisionOut.substringAfter("Review connection:").substringBefore("Testing connection")
+        assertTrue(reviewSection.contains("app (localhost)"))
     }
 
     @Test
@@ -696,14 +732,17 @@ class McpCliSetupWizardTest {
         val hostService = RecordingSafeDbService()
         val hostIo = ScriptedCliIo {}
         val hostCmd = parseMcpArgs(arrayOf("setup", "--dialect", "postgres", "--host", "bad host"))
-        assertEquals(2, executeMcpCommand(hostCmd, hostService, hostIo, tty = true))
+        assertEquals(
+            2,
+            executeMcpCommand(hostCmd, hostService, hostIo, tty = true, envBackend = null),
+        )
         hostIo.assertExhausted()
         assertTrue(hostIo.stderr.toString().contains("Invalid --host:"))
 
         val dbService = RecordingSafeDbService()
         val dbIo = ScriptedCliIo {}
         val dbCmd = parseMcpArgs(arrayOf("setup", "--dialect", "db2", "--database", "BAD:DB"))
-        assertEquals(2, executeMcpCommand(dbCmd, dbService, dbIo, tty = true))
+        assertEquals(2, executeMcpCommand(dbCmd, dbService, dbIo, tty = true, envBackend = null))
         dbIo.assertExhausted()
         assertTrue(dbIo.stderr.toString().contains("Invalid --database:"))
 
@@ -713,7 +752,13 @@ class McpCliSetupWizardTest {
         val deferredDbCmd = parseMcpArgs(arrayOf("setup", "--database", "BAD:DB"))
         assertEquals(
             2,
-            executeMcpCommand(deferredDbCmd, deferredDbService, deferredDbIo, tty = true),
+            executeMcpCommand(
+                deferredDbCmd,
+                deferredDbService,
+                deferredDbIo,
+                tty = true,
+                envBackend = null,
+            ),
         )
         deferredDbIo.assertExhausted()
         assertTrue(deferredDbIo.stderr.toString().contains("Invalid --database:"))
@@ -723,7 +768,13 @@ class McpCliSetupWizardTest {
         val deferredHostCmd = parseMcpArgs(arrayOf("setup", "--host", "host\u00e9.example.com"))
         assertEquals(
             2,
-            executeMcpCommand(deferredHostCmd, deferredHostService, deferredHostIo, tty = true),
+            executeMcpCommand(
+                deferredHostCmd,
+                deferredHostService,
+                deferredHostIo,
+                tty = true,
+                envBackend = null,
+            ),
         )
         deferredHostIo.assertExhausted()
         assertTrue(deferredHostIo.stderr.toString().contains("Invalid --host:"))
@@ -736,7 +787,7 @@ class McpCliSetupWizardTest {
         val io = ScriptedCliIo {}
         val cmd = parseMcpArgs(arrayOf("setup", "--name", "  PROD  "))
 
-        assertEquals(1, executeMcpCommand(cmd, service, io, tty = true))
+        assertEquals(1, executeMcpCommand(cmd, service, io, tty = true, envBackend = null))
         io.assertExhausted()
         assertTrue(io.stderr.toString().contains("A connection named 'PROD' already exists"))
     }
@@ -935,7 +986,14 @@ class McpCliSetupWizardTest {
             "Test and save?" answers "y"
         }
 
-        val exitCode = executeMcpCommand(parseMcpArgs(arrayOf("setup")), service, io, tty = true)
+        val exitCode =
+            executeMcpCommand(
+                parseMcpArgs(arrayOf("setup")),
+                service,
+                io,
+                tty = true,
+                envBackend = null,
+            )
         io.assertExhausted()
         assertEquals(1, exitCode)
         assertTrue(service.connections.isEmpty())
@@ -949,18 +1007,19 @@ class McpCliSetupWizardTest {
     @Test
     fun interactiveSetupRechecksDuplicateNameBeforeTesting() = runBlocking {
         var listCalls = 0
+        var callsAtDuplicateReprompt = -1
         val service =
             object : RecordingSafeDbService() {
                 override suspend fun listConnections(): List<ConnectionDef> {
                     listCalls += 1
-                    return if (listCalls >= 3) {
+                    return if (listCalls >= 2) {
                         listOf(sampleMcpConnection(id = "c1", name = "app"))
                     } else {
                         emptyList()
                     }
                 }
             }
-        val io = ScriptedCliIo {
+        val baseIo = ScriptedCliIo {
             "Choice [1]: " answers "1"
             "Dialect [1-5 or name]: " answers "postgres"
             "Host [localhost]: " answers ""
@@ -974,14 +1033,63 @@ class McpCliSetupWizardTest {
             "Name [app (localhost)]: " answers ""
             "Test and save?" answers "y"
         }
+        val io =
+            object : CliIo by baseIo {
+                override fun readLine(prompt: String): String? {
+                    if (prompt.startsWith("Name [app (localhost)]: ")) {
+                        callsAtDuplicateReprompt = listCalls
+                    }
+                    return baseIo.readLine(prompt)
+                }
+            }
 
         assertEquals(
             0,
             addConnection(ConnectionAddFlags(), service, io, tty = true, envBackend = null),
         )
-        io.assertExhausted()
+        baseIo.assertExhausted()
         assertEquals("app (localhost)", service.connections.single().name)
-        assertTrue(io.stdout.toString().contains("A connection named 'app' already exists"))
+        assertTrue(baseIo.stdout.toString().contains("A connection named 'app' already exists"))
+        assertEquals(2, callsAtDuplicateReprompt)
+        assertEquals(3, listCalls)
+
+        // When Name is not edited and there is no duplicate-name retry, lazy fetchConnections()
+        // avoids any pre-review listConnections() call (only initial + pre-test = 2 calls).
+        var nonNameEditListCalls = 0
+        val nonNameService =
+            object : RecordingSafeDbService() {
+                override suspend fun listConnections(): List<ConnectionDef> {
+                    nonNameEditListCalls += 1
+                    return emptyList()
+                }
+            }
+        val nonNameIo = ScriptedCliIo {
+            "Choice [1]: " answers "1"
+            "Dialect [1-5 or name]: " answers "postgres"
+            "Host [localhost]: " answers ""
+            "Port [5432]: " answers ""
+            "Database: " answers "app"
+            "Username: " answers "ro"
+            "Name [app]: " answers ""
+            "Transport [" answers ""
+            secret("Password (input hidden): ", "s3cret")
+            "Test and save?" answers "e"
+            "Field [0]: " answers "3"
+            "Port [5432]: " answers ""
+            "Test and save?" answers "y"
+        }
+        assertEquals(
+            0,
+            addConnection(
+                ConnectionAddFlags(),
+                nonNameService,
+                nonNameIo,
+                tty = true,
+                envBackend = null,
+            ),
+        )
+        nonNameIo.assertExhausted()
+        assertEquals(2, nonNameEditListCalls)
     }
 
     @Test
@@ -1007,6 +1115,7 @@ class McpCliSetupWizardTest {
                 reviewCancelSvc,
                 reviewCancelIo,
                 tty = true,
+                envBackend = null,
             ),
         )
         reviewCancelIo.assertExhausted()
@@ -1016,6 +1125,7 @@ class McpCliSetupWizardTest {
         // Cancel with '3' at failure menu
         val failCancelIo = ScriptedCliIo {
             secret("Password (input hidden): ", "pw")
+            "Test and save?" answers "y"
             "Choice [1]: " answers "3"
         }
         val failCancelSvc = RecordingSafeDbService().apply { testError = "connection refused" }
@@ -1031,7 +1141,16 @@ class McpCliSetupWizardTest {
                     "ro",
                 ),
             )
-        assertEquals(130, executeMcpCommand(partialCmd, failCancelSvc, failCancelIo, tty = true))
+        assertEquals(
+            130,
+            executeMcpCommand(
+                partialCmd,
+                failCancelSvc,
+                failCancelIo,
+                tty = true,
+                envBackend = null,
+            ),
+        )
         failCancelIo.assertExhausted()
         assertEquals("Setup canceled; nothing was saved.\n", failCancelIo.stderr.toString())
 
@@ -1044,6 +1163,7 @@ class McpCliSetupWizardTest {
                 RecordingSafeDbService(),
                 lineEofIo,
                 tty = true,
+                envBackend = null,
             ),
         )
         lineEofIo.assertExhausted()
@@ -1062,10 +1182,219 @@ class McpCliSetupWizardTest {
                 RecordingSafeDbService(),
                 secretEofIo,
                 tty = true,
+                envBackend = null,
             ),
         )
         secretEofIo.assertExhausted()
         assertTrue(secretEofIo.stdout.toString().endsWith("\n"))
         assertEquals("Setup canceled; nothing was saved.\n", secretEofIo.stderr.toString())
+    }
+
+    @Test
+    fun editingTransportOnLocalhostKeepsCurrentSelectionAndDoesNotRepeatDisabledDefault() =
+        runBlocking {
+            val service = RecordingSafeDbService()
+            val io = ScriptedCliIo {
+                "Choice [1]: " answers "1"
+                "Dialect [1-5 or name]: " answers "postgres"
+                "Host [localhost]: " answers ""
+                "Port [5432]: " answers ""
+                "Database: " answers "app"
+                "Username: " answers "ro"
+                "Name [app]: " answers ""
+                "Transport [" answers "1"
+                secret("Password (input hidden): ", "pg-secret")
+                "Test and save?" answers "e"
+                "Field [0]: " answers "7"
+                "Transport [" answers ""
+                "Test and save?" answers "y"
+            }
+
+            assertEquals(
+                0,
+                addConnection(ConnectionAddFlags(), service, io, tty = true, envBackend = null),
+            )
+            io.assertExhausted()
+            val saved = service.connections.single()
+            assertEquals("localhost", saved.host)
+            assertEquals(TransportSecurityMode.VerifyIdentity, saved.transportSecurity.mode)
+            val out = io.stdout.toString()
+            val editSection = out.substringAfter("Edit which field?")
+            assertTrue(editSection.contains("local host; keeping current selection on Enter"))
+            assertFalse(editSection.contains("local host: disabled default"))
+        }
+
+    @Test
+    fun failureTipMatchesDialectAndTransportCapabilities() {
+        val tlsError = "TLS handshake failed"
+        assertEquals(
+            "Tip: Check Transport (7) — e.g. try disabled for local servers or verify-ca if hostname verification fails.",
+            failureTip(tlsError, Dialect.Postgres),
+        )
+        assertEquals(
+            "Tip: Check Transport (7) — e.g. try disabled for local servers or verify-ca if hostname verification fails.",
+            failureTip(tlsError, Dialect.MySql),
+        )
+        val mssqlTip = failureTip(tlsError, Dialect.Mssql)
+        assertEquals(
+            "Tip: Check Transport (7) — e.g. try disabled for local servers or encrypt-only if certificate verification fails.",
+            mssqlTip,
+        )
+        assertTrue(mssqlTip.contains("encrypt-only"))
+        assertFalse(mssqlTip.contains("verify-ca"))
+
+        val db2Tip = failureTip(tlsError, Dialect.Db2)
+        assertEquals(
+            "Tip: Check Transport (7) — e.g. try disabled for local servers, or ensure the server certificate is trusted by the JVM.",
+            db2Tip,
+        )
+        assertFalse(db2Tip.contains("verify-ca"))
+
+        val oracleTcpsTip =
+            failureTip(tlsError, Dialect.Oracle, TransportSecurityMode.VerifyIdentity)
+        assertEquals("Tip: Check Transport (7) and Oracle wallet (9).", oracleTcpsTip)
+        assertTrue(oracleTcpsTip.contains("(7)"))
+        assertTrue(oracleTcpsTip.contains("(9)"))
+
+        val oracleDisabledTip = failureTip(tlsError, Dialect.Oracle, TransportSecurityMode.Disabled)
+        assertEquals(
+            "Tip: Check Transport (7) to enable TCPS and configure an Oracle wallet.",
+            oracleDisabledTip,
+        )
+        assertTrue(oracleDisabledTip.contains("(7)"))
+        assertFalse(oracleDisabledTip.contains("(9)"))
+    }
+
+    @Test
+    fun unusedOracleWalletFlagWarnsAndSavesNullInInteractiveMode() = runBlocking {
+        val oracleService = RecordingSafeDbService()
+        val oracleIo = ScriptedCliIo {
+            secret("Password (input hidden): ", "ora-secret")
+            "Test and save?" answers "y"
+        }
+        assertEquals(
+            0,
+            addConnection(
+                flags =
+                    ConnectionAddFlags(
+                        dialect = "oracle",
+                        host = "localhost",
+                        database = "FREEPDB1",
+                        username = "scott",
+                        transport = "disabled",
+                        oracleWallet = "/w",
+                    ),
+                service = oracleService,
+                io = oracleIo,
+                tty = true,
+                envBackend = null,
+            ),
+        )
+        oracleIo.assertExhausted()
+        assertNull(oracleService.connections.single().transportSecurity.oracleWalletLocation)
+        assertTrue(
+            oracleIo.stdout
+                .toString()
+                .contains(
+                    "Note: --oracle-wallet is ignored unless Oracle TCPS transport is enabled.",
+                ),
+        )
+
+        val pgService = RecordingSafeDbService()
+        val pgIo = ScriptedCliIo {
+            secret("Password (input hidden): ", "pg-secret")
+            "Test and save?" answers "y"
+        }
+        assertEquals(
+            0,
+            addConnection(
+                flags =
+                    ConnectionAddFlags(
+                        dialect = "postgres",
+                        host = "db.example.com",
+                        database = "app",
+                        username = "ro",
+                        oracleWallet = "/w",
+                    ),
+                service = pgService,
+                io = pgIo,
+                tty = true,
+                envBackend = null,
+            ),
+        )
+        pgIo.assertExhausted()
+        assertNull(pgService.connections.single().transportSecurity.oracleWalletLocation)
+        assertTrue(
+            pgIo.stdout
+                .toString()
+                .contains(
+                    "Note: --oracle-wallet is ignored unless Oracle TCPS transport is enabled.",
+                ),
+        )
+    }
+
+    @Test
+    fun pasteValidationRepromptsInvalidHostAndDatabaseAndRedactsOraclePasswordWithSpecialChars() =
+        runBlocking {
+            val service = RecordingSafeDbService()
+            val io = ScriptedCliIo {
+                "Choice [1]: " answers "2"
+                secret(
+                    "Connection string (hidden): ",
+                    "jdbc:oracle:thin:u/p@//host_\u00e9.example.com:1521/FREEPDB1",
+                )
+                secret(
+                    "Connection string (hidden): ",
+                    "postgresql://u:p@localhost:5432/bad%3Bdb",
+                )
+                secret(
+                    "Connection string (hidden): ",
+                    "jdbc:oracle:thin:scott/p@1/x?2@localhost:1521/FREEPDB1",
+                )
+                "Name [FREEPDB1]: " answers ""
+                "Test and save?" answers "y"
+            }
+
+            assertEquals(
+                0,
+                addConnection(ConnectionAddFlags(), service, io, tty = true, envBackend = null),
+            )
+            io.assertExhausted()
+
+            val saved = service.connections.single()
+            assertEquals(Dialect.Oracle, saved.dialect)
+            assertEquals("localhost", saved.host)
+            assertEquals("FREEPDB1", saved.database)
+            assertEquals("scott", saved.username)
+            assertEquals("p@1/x?2", service.passwords[saved.id])
+
+            val out = io.stdout.toString()
+            assertTrue(out.contains("Host contains invalid characters"))
+            assertTrue(out.contains("';'"))
+            assertFalse(out.contains("1/x?2"))
+            assertFalse(out.contains("p@1/x?2"))
+        }
+
+    @Test
+    fun prompterAskHandlesNullExceptionMessageWithoutNpeAndReprompts() {
+        val io = ScriptedCliIo {
+            "Port: " answers "bad"
+            "Port: " answers "5432"
+        }
+        val prompter = Prompter(io)
+        var attempts = 0
+        val parsed =
+            prompter.ask("Port: ") { raw ->
+                attempts += 1
+                if (raw == "bad") {
+                    Result.failure(IllegalArgumentException())
+                } else {
+                    Result.success(raw.toInt())
+                }
+            }
+        io.assertExhausted()
+        assertEquals(5432, parsed)
+        assertEquals(2, attempts)
+        assertTrue(io.stdout.toString().contains("IllegalArgumentException"))
     }
 }

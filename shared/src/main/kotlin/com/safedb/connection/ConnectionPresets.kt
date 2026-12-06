@@ -20,6 +20,9 @@ val DIALECTS: List<DialectInfo> =
         DialectInfo(com.safedb.model.Dialect.Db2, "Db2", 50000),
     )
 
+fun defaultPortFor(dialect: com.safedb.model.Dialect): Int =
+    DIALECTS.first { it.value == dialect }.defaultPort
+
 fun transportPresetForLocation(location: DatabaseLocation): TransportSecurity =
     if (location == DatabaseLocation.Local) {
         TransportSecurity(mode = TransportSecurityMode.Disabled)

@@ -39,9 +39,6 @@ private data class MutableTransport(
     var explicit: Boolean = false,
 )
 
-private fun defaultPortFor(dialect: Dialect): Int =
-    DIALECTS.first { it.value == dialect }.defaultPort
-
 fun parseConnectionString(input: String): ParsedConnection {
     val raw = input.trim()
     if (raw.isEmpty()) throw ConnectionStringParseError("Paste a connection string to continue.")

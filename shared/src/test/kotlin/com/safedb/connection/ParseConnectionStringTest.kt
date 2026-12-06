@@ -1091,6 +1091,68 @@ class ParseConnectionStringTest {
         assertEquals("localhost", slashSlashQuery.host)
         assertEquals("FREEPDB1", slashSlashQuery.database)
         assertEquals("jdbc:oracle:thin:@//localhost:1521/FREEPDB1", slashSlashQuery.sanitizedInput)
+
+        val atSlashQuestionPassword =
+            parseConnectionString("jdbc:oracle:thin:scott/p@1/x?2@localhost:1521/FREEPDB1")
+        assertEquals("scott", atSlashQuestionPassword.username)
+        assertEquals("p@1/x?2", atSlashQuestionPassword.password)
+        assertEquals("localhost", atSlashQuestionPassword.host)
+        assertEquals(1521, atSlashQuestionPassword.port)
+        assertEquals("FREEPDB1", atSlashQuestionPassword.database)
+        assertEquals(
+            "jdbc:oracle:thin:@localhost:1521/FREEPDB1",
+            atSlashQuestionPassword.sanitizedInput,
+        )
+
+        val atSlashQuestionWithWalletAt =
+            parseConnectionString(
+                "jdbc:oracle:thin:scott/p@1/x?2@localhost:1521/FREEPDB1?wallet_location=/wallets/team@example/subdir",
+            )
+        assertEquals("p@1/x?2", atSlashQuestionWithWalletAt.password)
+        assertEquals(
+            "/wallets/team@example/subdir",
+            atSlashQuestionWithWalletAt.transportSecurity.oracleWalletLocation,
+        )
+        assertEquals(
+            "jdbc:oracle:thin:@localhost:1521/FREEPDB1?wallet_location=/wallets/team@example/subdir",
+            atSlashQuestionWithWalletAt.sanitizedInput,
+        )
+
+        val atSlashHashPassword =
+            parseConnectionString("jdbc:oracle:thin:scott/p@1/x#2@localhost:1521/FREEPDB1")
+        assertEquals("p@1/x#2", atSlashHashPassword.password)
+        assertEquals("localhost", atSlashHashPassword.host)
+        assertEquals("FREEPDB1", atSlashHashPassword.database)
+        assertEquals(
+            "jdbc:oracle:thin:@localhost:1521/FREEPDB1",
+            atSlashHashPassword.sanitizedInput,
+        )
+
+        val slashSlashWithAtParenQuery =
+            parseConnectionString(
+                "jdbc:oracle:thin:scott/pw@//localhost:1521/FREEPDB1?param=x@(y)",
+            )
+        assertEquals("localhost", slashSlashWithAtParenQuery.host)
+        assertEquals("FREEPDB1", slashSlashWithAtParenQuery.database)
+        assertEquals("pw", slashSlashWithAtParenQuery.password)
+        assertEquals(
+            listOf(DriverProperty("param", "x@(y)")),
+            slashSlashWithAtParenQuery.driverProperties,
+        )
+        assertFalse(slashSlashWithAtParenQuery.sanitizedInput.contains("pw"))
+
+        val markerlessWithAtParenQuery =
+            parseConnectionString(
+                "jdbc:oracle:thin:scott/pw@localhost:1521/FREEPDB1?param=x@(y)",
+            )
+        assertEquals("localhost", markerlessWithAtParenQuery.host)
+        assertEquals("FREEPDB1", markerlessWithAtParenQuery.database)
+        assertEquals("pw", markerlessWithAtParenQuery.password)
+        assertEquals(
+            listOf(DriverProperty("param", "x@(y)")),
+            markerlessWithAtParenQuery.driverProperties,
+        )
+        assertFalse(markerlessWithAtParenQuery.sanitizedInput.contains("pw"))
     }
 
     @Test

@@ -13,9 +13,24 @@ private val BEST_EFFORT_KV_PASSWORD_REGEX =
 private val BEST_EFFORT_URI_QUERY_PASSWORD_REGEX =
     bestEffortPasswordRegex(prefixPattern = "[?&]", stopChars = "&#")
 
-private val ORACLE_CONNECT_MARKER_REGEX = Regex("@(?://|tcps?:|\\()", RegexOption.IGNORE_CASE)
+private val ORACLE_EXPLICIT_MARKER_REGEX =
+    Regex("@(?://|tcps?:|\\(\\s*description\\s*=)", RegexOption.IGNORE_CASE)
+private val ORACLE_TNS_TARGET_REGEX = Regex("""^\(\s*description\s*=""", RegexOption.IGNORE_CASE)
+private val ORACLE_EASY_CONNECT_TARGET_REGEX =
+    Regex(
+        """^(?:tcps?:)?(?://)?(?:\[[0-9a-fA-F:.]+\]|[^/?#@\s:]+)(?::\d{1,5})?/[^/?#@\s]+(?:\?(?:[^@#]*|[^/?#@&=\s]+=[^#]*))?(?:#[^@]*)?$""",
+        RegexOption.IGNORE_CASE,
+    )
+private val ORACLE_PARAM_QUERY_REGEX = Regex("""\?[^/?#@&=\s]+=""")
 private val ORACLE_THIN_PREFIX_REGEX = Regex("^jdbc:oracle:thin:", RegexOption.IGNORE_CASE)
 private val QUERY_OR_FRAGMENT_CHARS = charArrayOf('?', '#')
+
+private fun isOracleConnectTarget(suffix: String): Boolean =
+    ORACLE_TNS_TARGET_REGEX.containsMatchIn(suffix) ||
+        ORACLE_EASY_CONNECT_TARGET_REGEX.matches(suffix)
+
+private fun startsWithExplicitOracleMarker(rest: String, atIndex: Int): Boolean =
+    ORACLE_EXPLICIT_MARKER_REGEX.matchAt(rest, atIndex) != null
 
 private fun scrubBestEffortOracleAuth(raw: String): String {
     val prefix = ORACLE_THIN_PREFIX_REGEX.find(raw)?.value.orEmpty()
@@ -32,11 +47,25 @@ private fun scrubBestEffortOracleAuth(raw: String): String {
 
 internal fun findOracleAuthSeparator(rest: String, hasOraclePrefix: Boolean = true): Int {
     if (hasOraclePrefix) {
-        // Prefer the last explicit connect marker (`@//`, `@tcps:`, `@(`) so `?`/`#`/`@` inside
-        // passwords cannot truncate the credential segment early.
-        ORACLE_CONNECT_MARKER_REGEX.findAll(rest).lastOrNull()?.let {
+        val atIndices = rest.indices.filter { it > 0 && rest[it] == '@' }
+        atIndices
+            .firstOrNull {
+                startsWithExplicitOracleMarker(rest, it) &&
+                    isOracleConnectTarget(rest.substring(it + 1))
+            }
+            ?.let {
+                return it
+            }
+        atIndices
+            .firstOrNull { isOracleConnectTarget(rest.substring(it + 1)) }
+            ?.let {
+                return it
+            }
+        ORACLE_EXPLICIT_MARKER_REGEX.findAll(rest).lastOrNull()?.let {
             return it.range.first
         }
+        val paramQueryStart = ORACLE_PARAM_QUERY_REGEX.find(rest)?.range?.first ?: rest.length
+        return rest.substring(0, paramQueryStart).lastIndexOf('@')
     }
     val queryStart =
         rest.indexOfAny(QUERY_OR_FRAGMENT_CHARS).let { if (it < 0) rest.length else it }
@@ -45,17 +74,7 @@ internal fun findOracleAuthSeparator(rest: String, hasOraclePrefix: Boolean = tr
         return -1
     }
     val authLimit = if (schemeStart in 0 until queryStart) schemeStart else queryStart
-    val beforeQueryAt = rest.substring(0, authLimit).lastIndexOf('@')
-    if (beforeQueryAt > 0 || !hasOraclePrefix) return beforeQueryAt
-    // Fallback for markerless `jdbc:oracle:thin:user/p?ss@host:port/svc`: `?`/`#` in the password
-    // precedes `@`, so scan up to the next `?`/`#` after the first `@`.
-    val firstAt = rest.indexOf('@')
-    if (firstAt <= 0) return -1
-    val trailingQuery =
-        rest.indexOfAny(QUERY_OR_FRAGMENT_CHARS, startIndex = firstAt + 1).let {
-            if (it < 0) rest.length else it
-        }
-    return rest.substring(0, trailingQuery).lastIndexOf('@')
+    return rest.substring(0, authLimit).lastIndexOf('@')
 }
 
 fun sanitizeBestEffortConnectionString(raw: String): String {
