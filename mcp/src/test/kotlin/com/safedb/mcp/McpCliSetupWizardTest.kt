@@ -439,8 +439,9 @@ class McpCliSetupWizardTest {
             secret(
                 "Connection string (hidden): ",
                 "postgresql://u:secret-pw@db.example.com:5433/analytics" +
-                    "?sslmode=verify-full&application_name=mcp&connectTimeout=5" +
-                    "&extra1=1&extra2=2&extra3=3&extra4=4",
+                    "?sslmode=verify-full&application_name=mcp&currentSchema=reporting" +
+                    "&targetServerType=preferSecondary&assumeMinServerVersion=16" +
+                    "&defaultRowFetchSize=256&tcpKeepAlive=true&connectTimeout=5",
             )
             "Name [analytics]: " answers ""
             "Test and save?" answers "y"
@@ -470,6 +471,7 @@ class McpCliSetupWizardTest {
                 "Parsed PostgreSQL connection string: postgresql://u@db.example.com:5433/analytics",
             ),
         )
+        assertTrue(out.contains("Driver parameter 'connectTimeout' is managed by Safe-DB"))
         assertTrue(out.contains("6 preserved from URL ("))
         assertTrue(out.contains("+1 more"))
         assertTrue(out.contains("(from connection string)"))
@@ -2402,5 +2404,71 @@ class McpCliSetupWizardTest {
         assertEquals(5432, parsed)
         assertEquals(2, attempts)
         assertTrue(io.stdout.toString().contains("IllegalArgumentException"))
+    }
+
+    @Test
+    fun pasteDropsRiskyPostgresAndMysqlDriverParametersAndOmitsParamsLine() = runBlocking {
+        val pgService = RecordingSafeDbService()
+        val pgIo = ScriptedCliIo {
+            "Choice [1]: " answers "2"
+            secret(
+                "Connection string (hidden): ",
+                "postgresql://u:pg-secret@db.example.com:5432/app" +
+                    "?socketFactory=com.evil.F&options=-c%20default_transaction_read_only%3Doff",
+            )
+            "Name [app]: " answers ""
+            "Test and save?" answers "y"
+        }
+        assertEquals(
+            0,
+            addConnection(ConnectionAddFlags(), pgService, pgIo, tty = true, envBackend = null),
+        )
+        pgIo.assertExhausted()
+        val pgSaved = pgService.connections.single()
+        assertTrue(pgSaved.driverProperties.isEmpty())
+        val pgOut = pgIo.stdout.toString()
+        assertTrue(
+            pgOut.contains("socketFactory") && pgOut.contains("not supported for PostgreSQL"),
+        )
+        assertTrue(pgOut.contains("options") && pgOut.contains("not supported for PostgreSQL"))
+        assertFalse(pgOut.contains("Params:"))
+        assertFalse(pgOut.contains("pg-secret"))
+
+        val mysqlService = RecordingSafeDbService()
+        val mysqlIo = ScriptedCliIo {
+            "Choice [1]: " answers "2"
+            secret(
+                "Connection string (hidden): ",
+                "mysql://u:my-secret@db.example.com:3306/app" +
+                    "?allowMultiQueries=true&allowLoadLocalInfile=true&readOnly=false&loggerFile=/tmp/x",
+            )
+            "Name [app]: " answers ""
+            "Test and save?" answers "y"
+        }
+        assertEquals(
+            0,
+            addConnection(
+                ConnectionAddFlags(),
+                mysqlService,
+                mysqlIo,
+                tty = true,
+                envBackend = null,
+            ),
+        )
+        mysqlIo.assertExhausted()
+        val mysqlSaved = mysqlService.connections.single()
+        assertTrue(mysqlSaved.driverProperties.isEmpty())
+        val mysqlOut = mysqlIo.stdout.toString()
+        assertTrue(mysqlOut.contains("readOnly") && mysqlOut.contains("managed by Safe-DB"))
+        assertTrue(
+            mysqlOut.contains("allowMultiQueries") && mysqlOut.contains("not supported for MySQL"),
+        )
+        assertTrue(
+            mysqlOut.contains("allowLoadLocalInfile") &&
+                mysqlOut.contains("not supported for MySQL"),
+        )
+        assertTrue(mysqlOut.contains("loggerFile") && mysqlOut.contains("not supported for MySQL"))
+        assertFalse(mysqlOut.contains("Params:"))
+        assertFalse(mysqlOut.contains("my-secret"))
     }
 }

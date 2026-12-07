@@ -2,9 +2,10 @@ package com.safedb.connection
 
 import com.safedb.model.Dialect
 import com.safedb.model.DriverProperty
-import com.safedb.model.MAX_DRIVER_PROPERTIES
 import com.safedb.model.TransportSecurity
 import com.safedb.model.TransportSecurityMode
+import com.safedb.model.canonicalAllowedDriverPropertyName
+import com.safedb.model.displayName
 import com.safedb.model.isReservedDriverPropertyName
 import com.safedb.model.isSensitiveDriverPropertyName
 import com.safedb.model.mySqlSslMode
@@ -659,7 +660,6 @@ private fun extractDriverProperties(
     val consumed = consumedKeys.map { it.lowercase() }.toSet()
     val properties = linkedMapOf<String, DriverProperty>()
     val warnings = mutableListOf<String>()
-    var maxPropertiesWarned = false
     pairs.forEach { (rawName, value) ->
         val name = rawName.trim()
         val normalized = name.lowercase()
@@ -670,22 +670,24 @@ private fun extractDriverProperties(
             isReservedDriverPropertyName(dialect, name) ->
                 warnings += "Driver parameter '$name' is managed by Safe-DB and was not imported."
             else -> {
-                val property = DriverProperty(name, value)
-                val error = validateDriverProperties(dialect, listOf(property)).exceptionOrNull()
-                if (error != null) {
-                    warnings += "Driver parameter '$name' was not imported: ${error.message}."
-                } else if (normalized !in properties && properties.size >= MAX_DRIVER_PROPERTIES) {
-                    if (!maxPropertiesWarned) {
-                        warnings +=
-                            "At most $MAX_DRIVER_PROPERTIES driver parameters are allowed; extra parameters were not imported."
-                        maxPropertiesWarned = true
-                    }
+                val canonical = canonicalAllowedDriverPropertyName(dialect, name)
+                if (canonical == null) {
+                    warnings +=
+                        "Driver parameter '$name' is not supported for ${dialect.displayName()} and was not imported."
                 } else {
-                    if (properties.remove(normalized) != null) {
-                        warnings +=
-                            "Driver parameter '$name' appeared more than once; the last value was imported."
+                    val property = DriverProperty(name, value)
+                    val error =
+                        validateDriverProperties(dialect, listOf(property)).exceptionOrNull()
+                    if (error != null) {
+                        warnings += "Driver parameter '$name' was not imported: ${error.message}."
+                    } else {
+                        val canonicalKey = canonical.lowercase()
+                        if (properties.remove(canonicalKey) != null) {
+                            warnings +=
+                                "Driver parameter '$name' appeared more than once; the last value was imported."
+                        }
+                        properties[canonicalKey] = property
                     }
-                    properties[normalized] = property
                 }
             }
         }

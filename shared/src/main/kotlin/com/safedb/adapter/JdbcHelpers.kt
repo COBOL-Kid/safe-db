@@ -15,9 +15,11 @@ import com.safedb.model.ResultRowBudget
 import com.safedb.model.TableSizeEstimate
 import com.safedb.model.TextValue
 import com.safedb.model.TransportSecurityMode
+import com.safedb.model.canonicalAllowedDriverPropertyName
 import com.safedb.model.mySqlSslMode
 import com.safedb.model.postgresSslMode
 import com.safedb.model.stripHostBrackets
+import com.safedb.model.validateAllowedDriverPropertyValue
 import com.zaxxer.hikari.HikariConfig
 import com.zaxxer.hikari.HikariDataSource
 import java.io.Reader
@@ -73,7 +75,14 @@ internal fun createDataSourceConfig(
     config.connectionTimeout = connectTimeoutMs
     config.isReadOnly = true
     def.driverProperties.forEach { property ->
-        config.addDataSourceProperty(property.name, property.value)
+        val canonical =
+            canonicalAllowedDriverPropertyName(def.dialect, property.name) ?: return@forEach
+        if (
+            validateAllowedDriverPropertyValue(def.dialect, property.name, property.value) != null
+        ) {
+            return@forEach
+        }
+        config.addDataSourceProperty(canonical, property.value)
     }
     when (def.dialect) {
         Dialect.Postgres -> applyPostgresSsl(config, def, launchProfilePostgresRootCert)
@@ -82,9 +91,27 @@ internal fun createDataSourceConfig(
         Dialect.Oracle -> applyOracleSsl(config, def)
         Dialect.Db2 -> applyDb2Ssl(config, def)
     }
-    // Applied last so a pasted driver property cannot disable the connect deadline.
+    // Applied last so a pasted or persisted driver property cannot bypass safety flags or timeouts.
+    applyDriverSafetyDefaults(config, def.dialect)
     applyConnectTimeouts(config, def.dialect, connectTimeoutMs)
     return config
+}
+
+internal fun applyDriverSafetyDefaults(config: HikariConfig, dialect: Dialect) {
+    when (dialect) {
+        Dialect.Postgres -> {
+            config.addDataSourceProperty("readOnlyMode", "always")
+        }
+        Dialect.MySql -> {
+            config.addDataSourceProperty("allowLoadLocalInfile", "false")
+            config.addDataSourceProperty("allowUrlInLocalInfile", "false")
+            config.addDataSourceProperty("allowMultiQueries", "false")
+            config.addDataSourceProperty("autoDeserialize", "false")
+        }
+        Dialect.Mssql,
+        Dialect.Oracle,
+        Dialect.Db2 -> Unit
+    }
 }
 
 internal fun applyConnectTimeouts(

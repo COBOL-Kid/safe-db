@@ -78,7 +78,7 @@ A positive SQL limit is kept as given, up to the maximum value of a 32-bit integ
 
 `Settings.DEFAULT_QUERY_TIMEOUT_SECONDS` is the 10-second default. User query execution and the plan check before it use the stored query-timeout setting instead: whole seconds from `MIN_QUERY_TIMEOUT_SECONDS` to `MAX_QUERY_TIMEOUT_SECONDS` (1 to 120). `DEFAULT_TIMEOUT_MS` in [`JdbcHelpers.kt`](../shared/src/main/kotlin/com/safedb/adapter/JdbcHelpers.kt) is only the adapter fallback when a caller does not pass a timeout. Connect and schema introspection keep their fixed limits and do not follow the setting. Query execution timeouts across dialects (including SQL Server, MySQL, PostgreSQL, Oracle `ORA-01013`, and Db2 `-952`) are reported by the service as `Query timed out after <N>s — add filters, lower the row limit, or adjust Query timeout in Settings.`, rather than raw driver errors such as `Connection is closed` (at the adapter layer, `QueryTimedOutException` reports `Query timed out after …ms`). For SQL Server, only a dead connection (a driver or socket timeout, or a closed connection) recycles the pool; a lock timeout (error 1222) keeps it.
 
-Hikari `maximumPoolSize` is 1 and `isReadOnly` is true ([`JdbcHelpers.kt`](../shared/src/main/kotlin/com/safedb/adapter/JdbcHelpers.kt)).
+Hikari `maximumPoolSize` is 1 and `isReadOnly` is true ([`JdbcHelpers.kt`](../shared/src/main/kotlin/com/safedb/adapter/JdbcHelpers.kt)). Custom driver parameters are restricted to a per-dialect read-only allowlist ([`Types.kt`](../shared/src/main/kotlin/com/safedb/model/Types.kt)), and `JdbcHelpers` pins `readOnlyMode=always` on PostgreSQL and `allowLoadLocalInfile=false`, `allowUrlInLocalInfile=false`, `allowMultiQueries=false`, and `autoDeserialize=false` on MySQL.
 
 ## Risk gate
 

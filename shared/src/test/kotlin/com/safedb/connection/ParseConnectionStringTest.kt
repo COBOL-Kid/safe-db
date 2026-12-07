@@ -1130,40 +1130,81 @@ class ParseConnectionStringTest {
 
         val slashSlashWithAtParenQuery =
             parseConnectionString(
-                "jdbc:oracle:thin:scott/pw@//localhost:1521/FREEPDB1?param=x@(y)",
+                $$"jdbc:oracle:thin:scott/pw@//localhost:1521/FREEPDB1?v$session.program=x@(y)",
             )
         assertEquals("localhost", slashSlashWithAtParenQuery.host)
         assertEquals("FREEPDB1", slashSlashWithAtParenQuery.database)
         assertEquals("pw", slashSlashWithAtParenQuery.password)
         assertEquals(
-            listOf(DriverProperty("param", "x@(y)")),
+            listOf(DriverProperty($$"v$session.program", "x@(y)")),
             slashSlashWithAtParenQuery.driverProperties,
         )
         assertFalse(slashSlashWithAtParenQuery.sanitizedInput.contains("pw"))
 
         val markerlessWithAtParenQuery =
             parseConnectionString(
-                "jdbc:oracle:thin:scott/pw@localhost:1521/FREEPDB1?param=x@(y)",
+                $$"jdbc:oracle:thin:scott/pw@localhost:1521/FREEPDB1?v$session.program=x@(y)",
             )
         assertEquals("localhost", markerlessWithAtParenQuery.host)
         assertEquals("FREEPDB1", markerlessWithAtParenQuery.database)
         assertEquals("pw", markerlessWithAtParenQuery.password)
         assertEquals(
-            listOf(DriverProperty("param", "x@(y)")),
+            listOf(DriverProperty($$"v$session.program", "x@(y)")),
             markerlessWithAtParenQuery.driverProperties,
         )
         assertFalse(markerlessWithAtParenQuery.sanitizedInput.contains("pw"))
     }
 
     @Test
-    fun capsImportedDriverPropertiesAtMaxWithWarning() {
-        val params = (1..52).joinToString("&") { "customParam$it=value$it" }
-        val parsed = parseConnectionString("postgresql://u@db.example.com:5432/app?$params")
-        assertEquals(50, parsed.driverProperties.size)
-        assertEquals(
-            1,
-            parsed.warnings.count { "At most 50 driver parameters are allowed" in it },
+    fun dropsRiskyAndUnsupportedParametersAndCollapsesAliasesAcrossDialects() {
+        val pg =
+            parseConnectionString(
+                "postgresql://u:pw@db.example.com:5432/app" +
+                    "?socketFactory=com.evil.F&options=-c%20default_transaction_read_only%3Doff",
+            )
+        assertTrue(pg.driverProperties.isEmpty())
+        assertTrue(
+            pg.warnings.any { "socketFactory" in it && "not supported for PostgreSQL" in it },
         )
+        assertTrue(pg.warnings.any { "options" in it && "not supported for PostgreSQL" in it })
+        assertFalse("pw" in pg.sanitizedInput)
+
+        val mysql =
+            parseConnectionString(
+                "mysql://u:pw@db.example.com:3306/app" +
+                    "?allowMultiQueries=true&allowLoadLocalInfile=true&readOnly=false&loggerFile=/tmp/a.log",
+            )
+        assertTrue(mysql.driverProperties.isEmpty())
+        assertTrue(mysql.warnings.any { "readOnly" in it && "managed by Safe-DB" in it })
+        assertTrue(
+            mysql.warnings.any { "allowMultiQueries" in it && "not supported for MySQL" in it },
+        )
+        assertTrue(
+            mysql.warnings.any { "allowLoadLocalInfile" in it && "not supported for MySQL" in it },
+        )
+        assertTrue(mysql.warnings.any { "loggerFile" in it && "not supported for MySQL" in it })
+        assertFalse("pw" in mysql.sanitizedInput)
+
+        val aliasDup =
+            parseConnectionString(
+                "postgresql://u@db.example.com:5432/app?ApplicationName=one&application_name=two",
+            )
+        assertEquals(listOf(DriverProperty("application_name", "two")), aliasDup.driverProperties)
+        assertTrue(aliasDup.warnings.single().contains("last value"))
+
+        val invalidValue =
+            parseConnectionString(
+                "postgresql://u@db.example.com:5432/app?tcpKeepAlive=maybe",
+            )
+        assertTrue(invalidValue.driverProperties.isEmpty())
+        assertTrue(invalidValue.warnings.single().contains("was not imported"))
+
+        val unsafeSessionVars =
+            parseConnectionString(
+                "mysql://u@db.example.com:3306/app?sessionVariables=transaction_read_only%3D0",
+            )
+        assertTrue(unsafeSessionVars.driverProperties.isEmpty())
+        assertTrue(unsafeSessionVars.warnings.single().contains("was not imported"))
     }
 
     @Test
@@ -1481,11 +1522,14 @@ class ParseConnectionStringTest {
             tcpsWalletSubdirAt.transportSecurity.oracleWalletLocation,
         )
 
-        val tcpParamAt = parseConnectionString("tcp:host:1521/svc?param=a@b")
+        val tcpParamAt = parseConnectionString($$"tcp:host:1521/svc?v$session.program=a@b")
         assertEquals("host", tcpParamAt.host)
         assertEquals(1521, tcpParamAt.port)
         assertEquals("svc", tcpParamAt.database)
-        assertEquals(listOf(DriverProperty("param", "a@b")), tcpParamAt.driverProperties)
+        assertEquals(
+            listOf(DriverProperty($$"v$session.program", "a@b")),
+            tcpParamAt.driverProperties,
+        )
 
         val tcpsFragAt = parseConnectionString("tcps:host:2484/svc#frag@1")
         assertEquals("host", tcpsFragAt.host)

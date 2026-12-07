@@ -74,6 +74,8 @@ import com.safedb.connection.transportOptionsFor
 import com.safedb.model.ConnectionDef
 import com.safedb.model.Dialect
 import com.safedb.model.TransportSecurityMode
+import com.safedb.model.allowedDriverPropertyNames
+import com.safedb.model.displayName
 import com.safedb.ui.components.BannerKind
 import com.safedb.ui.components.MessageBanner
 import com.safedb.ui.components.PrimaryButton
@@ -497,7 +499,7 @@ private fun AdvancedConnectionFields(form: ConnectionFormState) {
                 fontWeight = FontWeight.SemiBold,
             )
             Text(
-                "Optional JDBC driver properties",
+                "Supported for ${form.dialect.displayName()}: ${allowedDriverPropertyNames(form.dialect).joinToString(", ")}",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )

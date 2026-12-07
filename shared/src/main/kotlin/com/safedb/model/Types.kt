@@ -95,12 +95,25 @@ private val COMMON_RESERVED_DRIVER_PROPERTIES =
         "portnumber",
         "database",
         "databasename",
+        "readonly",
+        "connecttimeout",
+        "logintimeout",
+        "sockettimeout",
     )
 
 private val DIALECT_RESERVED_DRIVER_PROPERTIES =
     mapOf(
         Dialect.Postgres to
-            setOf("ssl", "sslmode", "sslfactory", "sslrootcert", "sslcert", "sslkey"),
+            setOf(
+                "ssl",
+                "sslmode",
+                "sslfactory",
+                "sslrootcert",
+                "sslcert",
+                "sslkey",
+                "readonlymode",
+                "cancelsignaltimeout",
+            ),
         Dialect.MySql to
             setOf(
                 "sslmode",
@@ -112,6 +125,7 @@ private val DIALECT_RESERVED_DRIVER_PROPERTIES =
                 "trustcertificatekeystoretype",
                 "clientcertificatekeystoreurl",
                 "clientcertificatekeystoretype",
+                "readonlypropagatestoserver",
             ),
         Dialect.Mssql to
             setOf(
@@ -120,9 +134,19 @@ private val DIALECT_RESERVED_DRIVER_PROPERTIES =
                 "hostnameincertificate",
                 "truststore",
                 "truststoretype",
+                "querytimeout",
+                "locktimeout",
+                "cancelquerytimeout",
             ),
         Dialect.Oracle to
-            setOf("walletlocation", "oraclenetwalletlocation", "oraclenetsslserverdnmatch"),
+            setOf(
+                "walletlocation",
+                "oraclenetwalletlocation",
+                "oraclenetsslserverdnmatch",
+                "oraclenetconnecttimeout",
+                "oraclejdbcreadtimeout",
+                "oraclenetreadtimeout",
+            ),
         Dialect.Db2 to
             setOf(
                 "sslconnection",
@@ -133,8 +157,348 @@ private val DIALECT_RESERVED_DRIVER_PROPERTIES =
                 "securitymechanism",
                 "sslclienthostnamevalidation",
                 "sslcertlocation",
+                "blockingreadconnectiontimeout",
+                "commandtimeout",
             ),
     )
+
+private sealed interface DriverPropertyValueRule {
+    fun validate(displayName: String, value: String): String?
+
+    data object AnySafeString : DriverPropertyValueRule {
+        override fun validate(displayName: String, value: String): String? = null
+    }
+
+    data object BooleanString : DriverPropertyValueRule {
+        override fun validate(displayName: String, value: String): String? {
+            val trimmed = value.trim()
+            return if (
+                trimmed.equals("true", ignoreCase = true) ||
+                    trimmed.equals("false", ignoreCase = true)
+            ) {
+                null
+            } else {
+                "Value for '$displayName' must be 'true' or 'false'"
+            }
+        }
+    }
+
+    data class MinInt(val min: Int) : DriverPropertyValueRule {
+        override fun validate(displayName: String, value: String): String? {
+            val parsed = value.trim().toIntOrNull()
+            return if (parsed != null && parsed >= min) {
+                null
+            } else {
+                "Value for '$displayName' must be a whole number >= $min"
+            }
+        }
+    }
+
+    data class AllowedValues(val values: List<String>) : DriverPropertyValueRule {
+        override fun validate(displayName: String, value: String): String? {
+            val trimmed = value.trim()
+            return if (values.any { it.equals(trimmed, ignoreCase = true) }) {
+                null
+            } else {
+                "Value for '$displayName' must be one of: ${values.joinToString(", ")}"
+            }
+        }
+    }
+
+    data object MySqlSessionVariables : DriverPropertyValueRule {
+        override fun validate(displayName: String, value: String): String? =
+            validateMySqlSessionVariables(value)
+    }
+}
+
+private class AllowedDriverProperty(
+    val canonicalName: String,
+    aliases: Set<String> = emptySet(),
+    val valueRule: DriverPropertyValueRule = DriverPropertyValueRule.AnySafeString,
+) {
+    val lookupKeys: Set<String> =
+        (setOf(canonicalName) + aliases).map(::lookupDriverPropertyKey).toSet()
+}
+
+private fun lookupDriverPropertyKey(name: String): String = name.trim().lowercase()
+
+private val DIALECT_ALLOWED_DRIVER_PROPERTIES =
+    mapOf(
+        Dialect.Postgres to
+            listOf(
+                AllowedDriverProperty("ApplicationName", setOf("application_name")),
+                AllowedDriverProperty("currentSchema", setOf("current_schema")),
+                AllowedDriverProperty(
+                    "targetServerType",
+                    setOf("target_server_type"),
+                    DriverPropertyValueRule.AllowedValues(
+                        listOf(
+                            "any",
+                            "primary",
+                            "secondary",
+                            "preferSecondary",
+                            "master",
+                            "slave",
+                            "preferSlave",
+                        ),
+                    ),
+                ),
+                AllowedDriverProperty("assumeMinServerVersion", setOf("assume_min_server_version")),
+                AllowedDriverProperty(
+                    "defaultRowFetchSize",
+                    setOf("default_row_fetch_size"),
+                    DriverPropertyValueRule.MinInt(0),
+                ),
+                AllowedDriverProperty(
+                    "tcpKeepAlive",
+                    setOf("tcp_keep_alive"),
+                    DriverPropertyValueRule.BooleanString,
+                ),
+            ),
+        Dialect.MySql to
+            listOf(
+                AllowedDriverProperty("connectionTimeZone"),
+                AllowedDriverProperty("serverTimezone"),
+                AllowedDriverProperty(
+                    "forceConnectionTimeZoneToSession",
+                    valueRule = DriverPropertyValueRule.BooleanString,
+                ),
+                AllowedDriverProperty(
+                    "sessionVariables",
+                    valueRule = DriverPropertyValueRule.MySqlSessionVariables,
+                ),
+                AllowedDriverProperty("characterEncoding"),
+                AllowedDriverProperty("connectionCollation"),
+                AllowedDriverProperty(
+                    "zeroDateTimeBehavior",
+                    valueRule =
+                        DriverPropertyValueRule.AllowedValues(
+                            listOf("CONVERT_TO_NULL", "EXCEPTION", "ROUND"),
+                        ),
+                ),
+                AllowedDriverProperty(
+                    "tinyInt1isBit",
+                    valueRule = DriverPropertyValueRule.BooleanString,
+                ),
+                AllowedDriverProperty(
+                    "transformedBitIsBoolean",
+                    valueRule = DriverPropertyValueRule.BooleanString,
+                ),
+                AllowedDriverProperty(
+                    "yearIsDateType",
+                    valueRule = DriverPropertyValueRule.BooleanString,
+                ),
+                AllowedDriverProperty(
+                    "useCompression",
+                    valueRule = DriverPropertyValueRule.BooleanString,
+                ),
+                AllowedDriverProperty(
+                    "tcpKeepAlive",
+                    valueRule = DriverPropertyValueRule.BooleanString,
+                ),
+            ),
+        Dialect.Mssql to
+            listOf(
+                AllowedDriverProperty("applicationName", setOf("application name")),
+                AllowedDriverProperty(
+                    "applicationIntent",
+                    setOf("application intent"),
+                    DriverPropertyValueRule.AllowedValues(listOf("ReadOnly", "ReadWrite")),
+                ),
+                AllowedDriverProperty(
+                    "multiSubnetFailover",
+                    setOf("multi subnet failover"),
+                    DriverPropertyValueRule.BooleanString,
+                ),
+                AllowedDriverProperty("workstationID", setOf("workstation id")),
+                AllowedDriverProperty(
+                    "sendStringParametersAsUnicode",
+                    valueRule = DriverPropertyValueRule.BooleanString,
+                ),
+                AllowedDriverProperty(
+                    "sendTimeAsDatetime",
+                    valueRule = DriverPropertyValueRule.BooleanString,
+                ),
+            ),
+        Dialect.Oracle to
+            listOf(
+                AllowedDriverProperty(
+                    "defaultRowPrefetch",
+                    setOf("oracle.jdbc.defaultRowPrefetch"),
+                    DriverPropertyValueRule.MinInt(1),
+                ),
+                AllowedDriverProperty(
+                    "oracle.jdbc.timezoneAsRegion",
+                    setOf("timezoneAsRegion"),
+                    DriverPropertyValueRule.BooleanString,
+                ),
+                AllowedDriverProperty(
+                    "defaultNChar",
+                    setOf("oracle.jdbc.defaultNChar"),
+                    DriverPropertyValueRule.BooleanString,
+                ),
+                AllowedDriverProperty($$"v$session.program"),
+                AllowedDriverProperty($$"v$session.terminal"),
+                AllowedDriverProperty($$"v$session.machine"),
+                AllowedDriverProperty(
+                    "oracle.net.keepAlive",
+                    valueRule = DriverPropertyValueRule.BooleanString,
+                ),
+            ),
+        Dialect.Db2 to
+            listOf(
+                AllowedDriverProperty("currentSchema"),
+                AllowedDriverProperty("currentFunctionPath", setOf("currentPath")),
+                AllowedDriverProperty("clientProgramName"),
+                AllowedDriverProperty("clientApplicationInformation"),
+                AllowedDriverProperty("clientWorkstation"),
+                AllowedDriverProperty("clientAccountingInformation"),
+            ),
+    )
+
+private val BLOCKED_MYSQL_SESSION_VARIABLES =
+    setOf("transaction_read_only", "tx_read_only", "local_infile")
+
+private fun isSessionVarStartChar(ch: Char): Boolean = ch in 'A'..'Z' || ch in 'a'..'z' || ch == '_'
+
+private fun isSessionVarPartChar(ch: Char): Boolean = isSessionVarStartChar(ch) || ch in '0'..'9'
+
+private fun isSafeUnquotedSessionVarChar(ch: Char): Boolean =
+    ch in 'A'..'Z' ||
+        ch in 'a'..'z' ||
+        ch in '0'..'9' ||
+        ch == '_' ||
+        ch == '.' ||
+        ch == ':' ||
+        ch == '+' ||
+        ch == '-'
+
+internal fun validateMySqlSessionVariables(value: String): String? {
+    val trimmed = value.trim()
+    if (trimmed.isEmpty()) {
+        return "Value for 'sessionVariables' cannot be blank"
+    }
+    if (
+        ';' in trimmed ||
+            '(' in trimmed ||
+            ')' in trimmed ||
+            '\\' in trimmed ||
+            '#' in trimmed ||
+            "--" in trimmed ||
+            "/*" in trimmed ||
+            "*/" in trimmed ||
+            ":=" in trimmed
+    ) {
+        return "Value for 'sessionVariables' contains unsupported SQL syntax"
+    }
+    val segments = mutableListOf<String>()
+    val current = StringBuilder()
+    var inQuotes = false
+    var i = 0
+    while (i < trimmed.length) {
+        val ch = trimmed[i]
+        if (inQuotes) {
+            current.append(ch)
+            if (ch == '\'') {
+                if (i + 1 < trimmed.length && trimmed[i + 1] == '\'') {
+                    current.append('\'')
+                    i += 2
+                    continue
+                }
+                inQuotes = false
+            }
+            i += 1
+        } else {
+            when (ch) {
+                '\'' -> {
+                    inQuotes = true
+                    current.append(ch)
+                }
+                ',' -> {
+                    segments += current.toString()
+                    current.setLength(0)
+                }
+                else -> current.append(ch)
+            }
+            i += 1
+        }
+    }
+    if (inQuotes) {
+        return "Value for 'sessionVariables' has an unclosed single-quoted literal"
+    }
+    segments += current.toString()
+
+    for (rawSegment in segments) {
+        val segment = rawSegment.trim()
+        if (segment.isEmpty()) {
+            return "Value for 'sessionVariables' contains an empty assignment"
+        }
+        val eqIndex = segment.indexOf('=')
+        if (eqIndex <= 0 || eqIndex == segment.lastIndex) {
+            return "Value for 'sessionVariables' must use variable=value assignments"
+        }
+        val rawName = segment.substring(0, eqIndex).trim()
+        val rawLiteral = segment.substring(eqIndex + 1).trim()
+        val varName =
+            when {
+                rawName.startsWith("@@session.", ignoreCase = true) ->
+                    rawName.substring("@@session.".length)
+                rawName.startsWith("@@") -> rawName.substring(2)
+                else -> rawName
+            }
+        if (
+            varName.isEmpty() ||
+                !isSessionVarStartChar(varName[0]) ||
+                !varName.all(::isSessionVarPartChar)
+        ) {
+            return "Session variable '$rawName' is not a valid variable name"
+        }
+        if (varName.lowercase() in BLOCKED_MYSQL_SESSION_VARIABLES) {
+            return "Session variable '$varName' is managed by Safe-DB"
+        }
+        if (rawLiteral.startsWith('\'')) {
+            if (rawLiteral.length < 2 || !rawLiteral.endsWith('\'')) {
+                return "Value for 'sessionVariables' has an invalid literal"
+            }
+            var j = 1
+            while (j < rawLiteral.lastIndex) {
+                if (rawLiteral[j] == '\'') {
+                    if (j + 1 < rawLiteral.lastIndex && rawLiteral[j + 1] == '\'') {
+                        j += 2
+                        continue
+                    }
+                    return "Value for 'sessionVariables' contains an unescaped single quote"
+                }
+                j += 1
+            }
+        } else if (rawLiteral.isEmpty() || !rawLiteral.all(::isSafeUnquotedSessionVarChar)) {
+            return "Value for 'sessionVariables' contains an unsupported literal"
+        }
+    }
+    return null
+}
+
+private fun findAllowedDriverProperty(dialect: Dialect, name: String): AllowedDriverProperty? {
+    val key = lookupDriverPropertyKey(name)
+    if (key.isEmpty()) return null
+    return DIALECT_ALLOWED_DRIVER_PROPERTIES.getValue(dialect).firstOrNull { key in it.lookupKeys }
+}
+
+fun allowedDriverPropertyNames(dialect: Dialect): List<String> =
+    DIALECT_ALLOWED_DRIVER_PROPERTIES.getValue(dialect).map { it.canonicalName }
+
+fun canonicalAllowedDriverPropertyName(dialect: Dialect, name: String): String? =
+    findAllowedDriverProperty(dialect, name)?.canonicalName
+
+fun isAllowedDriverPropertyName(dialect: Dialect, name: String): Boolean =
+    canonicalAllowedDriverPropertyName(dialect, name) != null
+
+fun validateAllowedDriverPropertyValue(dialect: Dialect, name: String, value: String): String? {
+    val allowed =
+        findAllowedDriverProperty(dialect, name)
+            ?: return "Driver parameter '$name' is not supported for ${dialect.displayName()}"
+    return allowed.valueRule.validate(name.trim(), value)
+}
 
 private fun normalizedDriverPropertyName(name: String): String =
     name.lowercase().filter(Char::isLetterOrDigit)
@@ -211,7 +575,18 @@ fun validateDriverProperties(dialect: Dialect, properties: List<DriverProperty>)
                 ),
             )
         }
-        if (!seen.add(property.name.lowercase())) {
+        val canonical =
+            canonicalAllowedDriverPropertyName(dialect, property.name)
+                ?: return Result.failure(
+                    IllegalArgumentException(
+                        "Driver parameter '${property.name}' is not supported for ${dialect.displayName()} " +
+                            "(supported: ${allowedDriverPropertyNames(dialect).joinToString(", ")})",
+                    ),
+                )
+        validateAllowedDriverPropertyValue(dialect, property.name, property.value)?.let { reason ->
+            return Result.failure(IllegalArgumentException(reason))
+        }
+        if (!seen.add(canonical.lowercase())) {
             return Result.failure(
                 IllegalArgumentException("Driver parameter names must be unique (ignoring case)"),
             )

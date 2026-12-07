@@ -122,6 +122,61 @@ test('main propagates child exit code, signal exit, and spawn error on POSIX', {
   }
 });
 
+test('main forwards SIGINT, waits for child cleanup, and exits 130 on POSIX', {skip: process.platform === 'win32'}, async () => {
+  const hookPkg = setupFakePlatformPkg({
+    javaContent:
+      `#!/usr/bin/env node\n` +
+      `process.on('SIGINT', () => {\n` +
+      `  setTimeout(() => {\n` +
+      `    process.stdout.write('CLEANUP_DONE\\n');\n` +
+      `    process.exit(130);\n` +
+      `  }, 80);\n` +
+      `});\n` +
+      `process.stdout.write('READY\\n');\n` +
+      `setInterval(() => {}, 1000);\n`,
+    javaMode: 0o755,
+  });
+  try {
+    const result = await new Promise((resolve, reject) => {
+      const child = spawn(process.execPath, [cli, 'setup'], {
+        env: {...process.env, NODE_PATH: hookPkg.nodeModules},
+        stdio: ['ignore', 'pipe', 'pipe'],
+      });
+      let stdout = '';
+      let stderr = '';
+      let sentSigint = false;
+      child.stdout.on('data', (chunk) => {
+        stdout += chunk;
+        if (!sentSigint && stdout.includes('READY')) {
+          sentSigint = true;
+          child.kill('SIGINT');
+        }
+      });
+      child.stderr.on('data', (chunk) => {
+        stderr += chunk;
+      });
+      child.on('error', reject);
+      child.on('close', (code, signal) => resolve({code, signal, stdout, stderr}));
+    });
+    assert.equal(result.code, 130);
+    assert.equal(result.signal, null);
+    assert.match(result.stdout, /CLEANUP_DONE/);
+  } finally {
+    fs.rmSync(hookPkg.root, {recursive: true, force: true});
+  }
+
+  const rawSigintPkg = setupFakePlatformPkg({
+    javaContent: `#!/usr/bin/env node\nprocess.kill(process.pid, 'SIGINT');\n`,
+    javaMode: 0o755,
+  });
+  try {
+    const rawSigintResult = await runCli({NODE_PATH: rawSigintPkg.nodeModules}, []);
+    assert.equal(rawSigintResult.code, 130);
+  } finally {
+    fs.rmSync(rawSigintPkg.root, {recursive: true, force: true});
+  }
+});
+
 test('spawns bundled java with the jar, flags, and inherited stdio', () => {
   const {root, java, jar} = setupFakePlatformPkg();
   try {

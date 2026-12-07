@@ -3,7 +3,10 @@ package com.safedb.model
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
 import kotlin.test.assertNotEquals
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class TypesTest {
@@ -145,7 +148,7 @@ class TypesTest {
                 .validate()
                 .isSuccess,
         )
-        assertTrue(
+        assertFailsWith<IllegalArgumentException> {
             base
                 .copy(
                     dialect = Dialect.Mssql,
@@ -153,8 +156,147 @@ class TypesTest {
                         listOf(DriverProperty("clientKey", "/certificates/client-key.pem")),
                 )
                 .validate()
-                .isSuccess,
+                .getOrThrow()
+        }
+    }
+
+    @Test
+    fun driverPropertyAllowlistEnforcesSupportedNamesAliasesReservedAndValues() {
+        val allowedCases =
+            listOf(
+                Dialect.Postgres to DriverProperty("ApplicationName", "Safe-DB"),
+                Dialect.Postgres to DriverProperty("application_name", "Safe-DB"),
+                Dialect.Postgres to DriverProperty("targetServerType", "preferSecondary"),
+                Dialect.Postgres to DriverProperty("defaultRowFetchSize", "100"),
+                Dialect.Postgres to DriverProperty("tcpKeepAlive", "true"),
+                Dialect.MySql to DriverProperty("serverTimezone", "UTC"),
+                Dialect.MySql to DriverProperty("zeroDateTimeBehavior", "CONVERT_TO_NULL"),
+                Dialect.MySql to DriverProperty("tinyInt1isBit", "false"),
+                Dialect.MySql to
+                    DriverProperty(
+                        "sessionVariables",
+                        "sql_mode='STRICT_TRANS_TABLES,NO_BACKSLASH_ESCAPES'",
+                    ),
+                Dialect.MySql to DriverProperty("sessionVariables", "@@session.sql_mode='ANSI'"),
+                Dialect.MySql to
+                    DriverProperty("sessionVariables", "wait_timeout=60,time_zone='+00:00'"),
+                Dialect.MySql to DriverProperty("sessionVariables", "sql_mode=''"),
+                Dialect.MySql to DriverProperty("sessionVariables", "sql_mode='a''b'"),
+                Dialect.Mssql to DriverProperty("applicationIntent", "ReadOnly"),
+                Dialect.Mssql to DriverProperty("Application Name", "Safe-DB"),
+                Dialect.Oracle to DriverProperty("defaultRowPrefetch", "50"),
+                Dialect.Oracle to DriverProperty($$"v$session.program", "Safe-DB"),
+                Dialect.Oracle to DriverProperty("oracle.jdbc.timezoneAsRegion", "false"),
+                Dialect.Db2 to DriverProperty("currentSchema", "REPORTING"),
+                Dialect.Db2 to DriverProperty("clientProgramName", "Safe-DB"),
+            )
+        for ((dialect, prop) in allowedCases) {
+            val result =
+                sampleConnection()
+                    .copy(
+                        dialect = dialect,
+                        port = 5432,
+                        driverProperties = listOf(prop),
+                    )
+                    .validate()
+            assertTrue(
+                result.isSuccess,
+                "Expected valid $dialect $prop, got ${result.exceptionOrNull()}",
+            )
+        }
+
+        val riskyCases =
+            listOf(
+                Dialect.Postgres to DriverProperty("socketFactory", "com.evil.F"),
+                Dialect.Postgres to
+                    DriverProperty("options", "-c default_transaction_read_only=off"),
+                Dialect.Postgres to DriverProperty("loggerFile", "/tmp/pg.log"),
+                Dialect.MySql to DriverProperty("allowLoadLocalInfile", "true"),
+                Dialect.MySql to DriverProperty("allowUrlInLocalInfile", "true"),
+                Dialect.MySql to DriverProperty("allowMultiQueries", "true"),
+                Dialect.MySql to DriverProperty("autoDeserialize", "true"),
+                Dialect.MySql to DriverProperty("loggerFile", "/tmp/my.log"),
+                Dialect.Mssql to DriverProperty("socketFactoryClass", "com.evil.F"),
+                Dialect.Oracle to DriverProperty("oracle.net.tns_admin", "/tmp/tns"),
+                Dialect.Db2 to DriverProperty("clientRerouteServerListJNDIName", "ldap://x/y"),
+                Dialect.Db2 to DriverProperty("traceFile", "/tmp/db2.trc"),
+            )
+        for ((dialect, prop) in riskyCases) {
+            val result =
+                sampleConnection()
+                    .copy(dialect = dialect, driverProperties = listOf(prop))
+                    .validate()
+            assertTrue(result.isFailure, "Expected failure for $dialect $prop")
+            assertTrue(result.exceptionOrNull()!!.message!!.contains("not supported"))
+        }
+
+        val reservedCases =
+            listOf(
+                Dialect.Postgres to "readOnly",
+                Dialect.Postgres to "readOnlyMode",
+                Dialect.Postgres to "connectTimeout",
+                Dialect.MySql to "readOnly",
+                Dialect.MySql to "socketTimeout",
+                Dialect.Oracle to "loginTimeout",
+            )
+        for ((dialect, name) in reservedCases) {
+            val error =
+                assertFailsWith<IllegalArgumentException>("$dialect $name") {
+                    validateDriverProperties(dialect, listOf(DriverProperty(name, "1")))
+                        .getOrThrow()
+                }
+            assertTrue(error.message!!.contains("managed by Safe-DB"), error.message)
+        }
+
+        val aliasDup =
+            validateDriverProperties(
+                Dialect.Postgres,
+                listOf(
+                    DriverProperty("ApplicationName", "a"),
+                    DriverProperty("application_name", "b"),
+                ),
+            )
+        assertTrue(aliasDup.isFailure)
+        assertTrue(aliasDup.exceptionOrNull()!!.message!!.contains("unique"))
+
+        val invalidValues =
+            listOf(
+                Dialect.Postgres to DriverProperty("targetServerType", "bad"),
+                Dialect.Postgres to DriverProperty("defaultRowFetchSize", "-1"),
+                Dialect.Postgres to DriverProperty("tcpKeepAlive", "yes"),
+                Dialect.MySql to DriverProperty("zeroDateTimeBehavior", "INVALID"),
+                Dialect.Mssql to DriverProperty("applicationIntent", "Admin"),
+                Dialect.Oracle to DriverProperty("defaultRowPrefetch", "0"),
+                Dialect.MySql to DriverProperty("sessionVariables", "   "),
+                Dialect.MySql to DriverProperty("sessionVariables", "sql_mode='unclosed"),
+                Dialect.MySql to DriverProperty("sessionVariables", "wait_timeout=1; DROP TABLE t"),
+                Dialect.MySql to DriverProperty("sessionVariables", "wait_timeout=(SELECT 1)"),
+                Dialect.MySql to DriverProperty("sessionVariables", "@x=1"),
+                Dialect.MySql to DriverProperty("sessionVariables", "sql_mode:=1"),
+                Dialect.MySql to DriverProperty("sessionVariables", "sql_mode='a''b'c'"),
+                Dialect.MySql to DriverProperty("sessionVariables", "wait_timeout=1-- comment"),
+                Dialect.MySql to DriverProperty("sessionVariables", "transaction_read_only=0"),
+                Dialect.MySql to DriverProperty("sessionVariables", "@@session.tx_read_only=OFF"),
+                Dialect.MySql to DriverProperty("sessionVariables", "local_infile=1"),
+                Dialect.MySql to DriverProperty("sessionVariables", "sql_mode="),
+                Dialect.MySql to DriverProperty("sessionVariables", "sql_mode='ok', "),
+                Dialect.MySql to DriverProperty("sessionVariables", "sql_mode='bad\\esc'"),
+            )
+        for ((dialect, prop) in invalidValues) {
+            assertTrue(
+                validateDriverProperties(dialect, listOf(prop)).isFailure,
+                "Expected invalid value failure for $dialect $prop",
+            )
+        }
+
+        assertEquals(
+            "ApplicationName",
+            canonicalAllowedDriverPropertyName(Dialect.Postgres, "application_name"),
         )
+        assertTrue(isAllowedDriverPropertyName(Dialect.Postgres, "ApplicationName"))
+        assertFalse(isAllowedDriverPropertyName(Dialect.Postgres, "socketFactory"))
+        assertNotNull(validateAllowedDriverPropertyValue(Dialect.Postgres, "unknown", "1"))
+        assertNull(validateAllowedDriverPropertyValue(Dialect.Postgres, "tcpKeepAlive", "TRUE"))
     }
 
     @Test

@@ -692,6 +692,73 @@ class AdapterTest {
     }
 
     @Test
+    fun datasourceCanonicalizesAllowedPropertiesDropsRiskyOnesAndPinsSafetyDefaults() {
+        val pgConfig =
+            createDataSourceConfig(
+                    connection(Dialect.Postgres, 5432, TransportSecurityMode.VerifyIdentity)
+                        .copy(
+                            driverProperties =
+                                listOf(
+                                    DriverProperty("application_name", "Safe-DB CLI"),
+                                    DriverProperty("CURRENTSCHEMA", "reporting"),
+                                    DriverProperty("socketFactory", "com.evil.Factory"),
+                                    DriverProperty("tcpKeepAlive", "not-a-bool"),
+                                ),
+                        ),
+                    "pw",
+                )
+                .dataSourceProperties
+
+        assertEquals("Safe-DB CLI", pgConfig.getProperty("ApplicationName"))
+        assertEquals("reporting", pgConfig.getProperty("currentSchema"))
+        assertNull(pgConfig.getProperty("application_name"))
+        assertNull(pgConfig.getProperty("CURRENTSCHEMA"))
+        assertNull(pgConfig.getProperty("socketFactory"))
+        assertNull(pgConfig.getProperty("tcpKeepAlive"))
+        assertEquals("always", pgConfig.getProperty("readOnlyMode"))
+
+        val mysqlConfig =
+            createDataSourceConfig(
+                    mysqlConnection(TransportSecurityMode.VerifyIdentity)
+                        .copy(
+                            driverProperties =
+                                listOf(
+                                    DriverProperty("serverTimezone", "UTC"),
+                                    DriverProperty("allowLoadLocalInfile", "true"),
+                                    DriverProperty("allowUrlInLocalInfile", "true"),
+                                    DriverProperty("allowMultiQueries", "true"),
+                                    DriverProperty("autoDeserialize", "true"),
+                                    DriverProperty(
+                                        "sessionVariables",
+                                        "transaction_read_only=0",
+                                    ),
+                                ),
+                        ),
+                    "pw",
+                )
+                .dataSourceProperties
+
+        assertEquals("UTC", mysqlConfig.getProperty("serverTimezone"))
+        assertNull(mysqlConfig.getProperty("sessionVariables"))
+        assertEquals("false", mysqlConfig.getProperty("allowLoadLocalInfile"))
+        assertEquals("false", mysqlConfig.getProperty("allowUrlInLocalInfile"))
+        assertEquals("false", mysqlConfig.getProperty("allowMultiQueries"))
+        assertEquals("false", mysqlConfig.getProperty("autoDeserialize"))
+
+        val db2Config =
+            createDataSourceConfig(
+                    connection(Dialect.Db2, 50000, TransportSecurityMode.Disabled)
+                        .copy(
+                            driverProperties = listOf(DriverProperty("CURRENTSCHEMA", "ANALYTICS")),
+                        ),
+                    "pw",
+                )
+                .dataSourceProperties
+        assertEquals("ANALYTICS", db2Config.getProperty("currentSchema"))
+        assertNull(db2Config.getProperty("CURRENTSCHEMA"))
+    }
+
+    @Test
     fun datasourcePinsConnectTimeoutsForEveryDialect() {
         val connectSeconds = (CONNECT_TIMEOUT_MS / 1000L).toString()
         val connectMillis = CONNECT_TIMEOUT_MS.toString()

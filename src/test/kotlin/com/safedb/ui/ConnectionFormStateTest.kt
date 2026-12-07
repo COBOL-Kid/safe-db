@@ -399,6 +399,32 @@ class ConnectionFormStateTest {
     }
 
     @Test
+    fun unsupportedUrlAndManualDriverParametersAreWarnedOrRejected() {
+        val state = ConnectionFormState()
+        state.connectionString =
+            "postgresql://user:secret@db.example.com:5432/app?currentSchema=reporting&socketFactory=com.evil.F"
+
+        state.applyParsedInput()
+
+        assertEquals(
+            listOf("currentSchema" to "reporting"),
+            state.driverProperties.map { it.name to it.value },
+        )
+        assertTrue(
+            state.parseWarnings.any {
+                "socketFactory" in it && "not supported for PostgreSQL" in it
+            },
+        )
+
+        state.addDriverProperty()
+        state.updateDriverPropertyName(1, "socketFactory")
+        state.updateDriverPropertyValue(1, "com.evil.F")
+        val validationError = state.validateForm()!!
+        assertTrue(validationError.contains("not supported for PostgreSQL"))
+        assertTrue(validationError.contains("ApplicationName"))
+    }
+
+    @Test
     fun oracleVerifiedTransportRequiresWallet() {
         val state = ConnectionFormState()
         state.selectDialect(Dialect.Oracle)
