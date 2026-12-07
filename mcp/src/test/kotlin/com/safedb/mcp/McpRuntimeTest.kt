@@ -1,14 +1,26 @@
 package com.safedb.mcp
 
+import com.safedb.model.ConnectionDef
+import com.safedb.model.Dialect
+import com.safedb.model.DriverProperty
+import com.safedb.model.InvalidConnectionException
 import com.safedb.model.SavedQuery
+import com.safedb.model.TransportSecurity
+import com.safedb.model.TransportSecurityMode
 import com.safedb.platform.DesktopPlatform
 import com.safedb.secrets.SecretsManager
+import com.safedb.store.ConfigStore
+import com.safedb.store.QueryStore
 import io.modelcontextprotocol.kotlin.sdk.server.Server
 import io.modelcontextprotocol.kotlin.sdk.server.ServerOptions
 import io.modelcontextprotocol.kotlin.sdk.types.CallToolRequest
 import io.modelcontextprotocol.kotlin.sdk.types.CallToolRequestParams
 import io.modelcontextprotocol.kotlin.sdk.types.CallToolResult
 import io.modelcontextprotocol.kotlin.sdk.types.Implementation
+import io.modelcontextprotocol.kotlin.sdk.types.McpException
+import io.modelcontextprotocol.kotlin.sdk.types.RPCError
+import io.modelcontextprotocol.kotlin.sdk.types.ReadResourceRequest
+import io.modelcontextprotocol.kotlin.sdk.types.ReadResourceRequestParams
 import io.modelcontextprotocol.kotlin.sdk.types.ServerCapabilities
 import io.modelcontextprotocol.kotlin.sdk.types.TextContent
 import io.modelcontextprotocol.kotlin.sdk.types.ToolSchema
@@ -20,6 +32,7 @@ import kotlin.coroutines.ContinuationInterceptor
 import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNotNull
@@ -376,6 +389,200 @@ class McpRuntimeTest {
             pastEnd,
         )
     }
+
+    @Test
+    fun olderSavedConnectionWithBlockedSettingMatchesCliMessageAcrossMcpToolsAndResource(): Unit =
+        runBlocking {
+            val dataDir = Files.createTempDirectory("safedb-mcp-legacy-blocked")
+            try {
+                val older =
+                    ConnectionDef(
+                        id = "legacy-c1",
+                        name = "Legacy Postgres",
+                        dialect = Dialect.Postgres,
+                        host = "localhost",
+                        port = 5432,
+                        database = "app",
+                        username = "readonly",
+                        transportSecurity =
+                            TransportSecurity(mode = TransportSecurityMode.Disabled),
+                        driverProperties = listOf(DriverProperty("loggerLevel", "TRACE")),
+                    )
+                val expectedMessage =
+                    assertFailsWith<InvalidConnectionException> { older.validate().getOrThrow() }
+                        .message!!
+                ConfigStore.new(dataDir).save(older)
+                QueryStore.new(dataDir)
+                    .saveQuery(
+                        SavedQuery(
+                            id = "q-legacy",
+                            name = "Customers",
+                            connectionId = older.id,
+                            spec = sampleMcpQuerySpec(),
+                            createdAt = "1",
+                        ),
+                    )
+                val service =
+                    createMcpRuntime(
+                        dataDir,
+                        platform = DesktopPlatform.Linux,
+                        envValue = "protected",
+                    )
+                SecretsManager.savePasswordForDefinition(older, "secret").getOrThrow()
+
+                val cliIo = BufferCliIo()
+                assertEquals(
+                    1,
+                    executeMcpCommand(
+                        McpCommand.ConnectionsTest(older.id),
+                        service,
+                        cliIo,
+                        tty = false,
+                    ),
+                )
+                assertEquals(
+                    "FAIL ${older.id}  ${older.name}: $expectedMessage\n",
+                    cliIo.stderr.toString(),
+                )
+
+                withMcpClient(
+                    createSafeDbMcpServer(
+                        service = service,
+                        resultsDir = dataDir.resolve("results"),
+                        exportsDir = dataDir.resolve("exports"),
+                    ),
+                ) { client ->
+                    val listedConnections = client.callTool("list_connections", emptyMap())
+                    assertFalse(listedConnections.isError == true)
+                    assertTrue(listedConnections.text().contains(older.id))
+
+                    val calls =
+                        listOf(
+                            "list_tables" to mapOf("connection_id" to older.id),
+                            "describe_table" to
+                                mapOf(
+                                    "connection_id" to older.id,
+                                    "schema" to "public",
+                                    "table" to "customers",
+                                ),
+                            "search_catalog" to
+                                mapOf("connection_id" to older.id, "query" to "cust"),
+                            "find_join_paths" to
+                                mapOf(
+                                    "connection_id" to older.id,
+                                    "from_table" to "public.customers",
+                                ),
+                            "run_query" to
+                                mapOf(
+                                    "connection_id" to older.id,
+                                    "sql" to "SELECT id FROM public.customers",
+                                ),
+                            "assess_query" to
+                                mapOf(
+                                    "connection_id" to older.id,
+                                    "sql" to "SELECT id FROM public.customers",
+                                ),
+                            "run_saved_query" to mapOf("query_id" to "q-legacy"),
+                            "save_query" to
+                                mapOf(
+                                    "connection_id" to older.id,
+                                    "name" to "New query",
+                                    "sql" to "SELECT id FROM public.customers",
+                                ),
+                        )
+                    for ((toolName, args) in calls) {
+                        val result = client.callTool(toolName, args)
+                        assertEquals(true, result.isError, "$toolName should fail")
+                        assertEquals(
+                            ERROR_CONNECTION,
+                            result.json().getValue("error").jsonPrimitive.content,
+                            "$toolName error code",
+                        )
+                        assertEquals(
+                            expectedMessage,
+                            result.json().getValue("message").jsonPrimitive.content,
+                            "$toolName error message",
+                        )
+                    }
+
+                    val resourceError =
+                        assertFailsWith<McpException> {
+                            client.readResource(
+                                ReadResourceRequest(
+                                    ReadResourceRequestParams(
+                                        uri = "safedb://connections/${older.id}/tables",
+                                    ),
+                                ),
+                            )
+                        }
+                    assertEquals(-32003, resourceError.code)
+                    assertEquals(expectedMessage, resourceError.message)
+                    assertEquals(
+                        "connection_failed",
+                        resourceError.data?.jsonObject?.get("error")?.jsonPrimitive?.content,
+                    )
+
+                    val deleted = client.deleteConnectionConfirmed(older.id)
+                    assertFalse(deleted.isError == true)
+                    assertTrue(service.listConnections().isEmpty())
+                }
+            } finally {
+                dataDir.toFile().deleteRecursively()
+            }
+        }
+
+    @Test
+    fun blankInvalidConnectionExceptionFallsBackAndPlainIllegalArgumentRemainsInternal(): Unit =
+        runBlocking {
+            val service = queryService()
+            withTempMcpClient(service) { client ->
+                service.schemaError = InvalidConnectionException("   ")
+                val blankConnTool = client.callTool("list_tables", mapOf("connection_id" to "c1"))
+                assertError(blankConnTool, ERROR_CONNECTION, "list_tables failed")
+
+                val blankConnResource =
+                    assertFailsWith<McpException> {
+                        client.readResource(
+                            ReadResourceRequest(
+                                ReadResourceRequestParams(uri = "safedb://connections/c1/tables"),
+                            ),
+                        )
+                    }
+                assertEquals(-32003, blankConnResource.code)
+                assertEquals("Failed to read connection tables", blankConnResource.message)
+                assertEquals(
+                    "connection_failed",
+                    blankConnResource.data?.jsonObject?.get("error")?.jsonPrimitive?.content,
+                )
+
+                val previousErr = System.err
+                System.setErr(PrintStream(ByteArrayOutputStream()))
+                try {
+                    service.schemaError =
+                        IllegalArgumentException("/secret/store/path internal detail")
+                    val plainTool = client.callTool("list_tables", mapOf("connection_id" to "c1"))
+                    assertError(plainTool, ERROR_INTERNAL, "list_tables failed")
+                    assertFalse(plainTool.text().contains("/secret/store/path"))
+
+                    val plainResource =
+                        assertFailsWith<McpException> {
+                            client.readResource(
+                                ReadResourceRequest(
+                                    ReadResourceRequestParams(
+                                        uri = "safedb://connections/c1/tables",
+                                    ),
+                                ),
+                            )
+                        }
+                    assertEquals(RPCError.ErrorCode.INTERNAL_ERROR, plainResource.code)
+                    assertEquals("Failed to read connection tables", plainResource.message)
+                    assertNull(plainResource.data)
+                    assertFalse(plainResource.message.orEmpty().contains("/secret/store/path"))
+                } finally {
+                    System.setErr(previousErr)
+                }
+            }
+        }
 
     private fun listRequest(vararg entries: Pair<String, Any>): CallToolRequest =
         CallToolRequest(

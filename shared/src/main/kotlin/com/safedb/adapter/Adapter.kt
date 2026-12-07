@@ -238,7 +238,7 @@ sealed class Adapter {
             password: String,
             connectTimeoutMs: Long = CONNECT_TIMEOUT_MS,
         ): Adapter {
-            def.validate().getOrElse { throw IllegalArgumentException(it.message) }
+            def.validate().getOrThrow()
             val config = createDataSourceConfig(def, password, connectTimeoutMs = connectTimeoutMs)
             val outerTimeoutMs =
                 (connectTimeoutMs + CONNECT_OUTER_TIMEOUT_MARGIN_MS).coerceAtLeast(connectTimeoutMs)

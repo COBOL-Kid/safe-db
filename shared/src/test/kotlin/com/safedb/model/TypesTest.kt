@@ -486,6 +486,41 @@ class TypesTest {
                 ?.message,
         )
     }
+
+    @Test
+    fun validationHelpersReturnInvalidConnectionException() {
+        val base = sampleConnection()
+        val propError =
+            assertFailsWith<InvalidConnectionException> {
+                validateDriverProperties(
+                        Dialect.Postgres,
+                        listOf(DriverProperty("loggerLevel", "TRACE")),
+                    )
+                    .getOrThrow()
+            }
+        assertTrue(propError.message!!.contains("not supported"))
+
+        val hostError =
+            assertFailsWith<InvalidConnectionException> {
+                validateConnectionHost(Dialect.Postgres, "bad host").getOrThrow()
+            }
+        assertEquals("Host cannot contain whitespace", hostError.message)
+
+        val dbError =
+            assertFailsWith<InvalidConnectionException> {
+                validateConnectionDatabase(Dialect.Db2, "app:1").getOrThrow()
+            }
+        assertTrue(dbError.message!!.contains("':'"))
+
+        val defError =
+            assertFailsWith<InvalidConnectionException> {
+                base
+                    .copy(driverProperties = listOf(DriverProperty("loggerLevel", "TRACE")))
+                    .validate()
+                    .getOrThrow()
+            }
+        assertEquals(propError.message, defError.message)
+    }
 }
 
 private fun sampleConnection() =

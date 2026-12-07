@@ -213,7 +213,7 @@ Resources return bounded JSON objects matching the tools and share the schema ca
 | Resource | Contents |
 | --- | --- |
 | `safedb://connections` | `{connections: [...], total_count, truncated}` capped at `LIST_MAX_LIMIT` (200) saved connections (`id`, `name`, `dialect`, `database`). No secrets. |
-| `safedb://connections/{connection_id}/tables` | `{tables: [...], total_count, truncated}` capped at `LIST_MAX_LIMIT` (200) tables for one connection, with `schema`, `name`, `qualified_name`, `size_class`, and `column_count` (matching `list_tables`). Honors `blocked_schemas`; omits Db2 `EXPLAIN_*` / `ADVISE_*` internal tables. Unknown connection → MCP resource-not-found (`-32002`); connection or credential lookup failures → `-32003` with `data: {"error": "connection_failed"}`. |
+| `safedb://connections/{connection_id}/tables` | `{tables: [...], total_count, truncated}` capped at `LIST_MAX_LIMIT` (200) tables for one connection, with `schema`, `name`, `qualified_name`, `size_class`, and `column_count` (matching `list_tables`). Honors `blocked_schemas`; omits Db2 `EXPLAIN_*` / `ADVISE_*` internal tables. Unknown connection → MCP resource-not-found (`-32002`); invalid saved connection settings, connection failures, or credential lookup failures → `-32003` with `data: {"error": "connection_failed"}`. |
 | `safedb://results/{result_id}/summary` | Column summary of the in-memory sample: `row_count`, `sample_capped`, and per-column `null_count`, min/max, and distinct values. Unknown or expired `result_id` → MCP resource-not-found (`-32002`). |
 
 Unexpected resource errors log only the exception class name to stderr and return internal error (`-32603`).
@@ -273,7 +273,7 @@ Every tool error is JSON `{error, message, warnings}` with `isError=true`. Extra
 | `validation` / `compilation` / `execution` | Same meanings as [`QueryError`](../shared/src/main/kotlin/com/safedb/query/QueryCore.kt). Plan-check timeout or connection/I/O failure is `execution` with a short message (no driver dump), not a confirm prompt. |
 | `risk_gate` | Includes a slim `risk` summary. Rewrite the query. Do not retry the same query. |
 | `confirmation_required` | Includes `reasons` and a `confirmation` object. Show the reasons to the user, then retry the same tool (`run_query`, `run_saved_query`, `delete_connection`, or `delete_saved_query`) with that object. Do not auto-confirm. Do not invent the object. Confirmations are bound to the SQL and connection; tampered objects are rejected. Because MCP confirmations are protocol payloads without elicitation, the server cannot verify whether a human or the model/client approved a confirmation replay. A plan-check timeout is not this error. Failure to parse a MySQL `EXPLAIN FORMAT=JSON` plan (including Impossible WHERE / no matching const row) is not this error: the query runs under static risk. |
-| `connection` | Auth failure, a TLS handshake failure (the message says to check the transport setting), or the host could not be reached (including connect timeout). |
+| `connection` | Invalid saved connection settings (such as a blocked or unsupported driver parameter), missing credentials, auth failure, a TLS handshake failure (the message says to check the transport setting), or the host could not be reached (including connect timeout). |
 | `internal` | Unexpected store or runtime failure. |
 
 ## Result store

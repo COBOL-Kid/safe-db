@@ -3,6 +3,7 @@ package com.safedb.mcp
 import com.safedb.adapter.ConnectionFailedException
 import com.safedb.model.ConnectionDef
 import com.safedb.model.Dialect
+import com.safedb.model.InvalidConnectionException
 import com.safedb.model.displayName
 import com.safedb.platform.DesktopPlatform
 import com.safedb.secrets.ENV_BACKEND
@@ -276,6 +277,8 @@ internal suspend fun runMcpTool(
         throw error
     } catch (error: ToolFailure) {
         error.result
+    } catch (error: InvalidConnectionException) {
+        toolError(ERROR_CONNECTION, error.message?.takeIf(String::isNotBlank) ?: fallback)
     } catch (error: ConnectionFailedException) {
         toolError(ERROR_CONNECTION, error.message ?: fallback)
     } catch (error: PasswordNotFoundException) {

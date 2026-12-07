@@ -6,6 +6,7 @@ import com.safedb.model.ConnectionDef
 import com.safedb.model.Dialect
 import com.safedb.model.DriverProperty
 import com.safedb.model.ExplainResult
+import com.safedb.model.InvalidConnectionException
 import com.safedb.model.NormalizedQueryPlan
 import com.safedb.model.PlanAccessMethod
 import com.safedb.model.PlanRelationAccess
@@ -1113,12 +1114,24 @@ class AdapterTest {
         val badOracle =
             connection(Dialect.Oracle, 1521, TransportSecurityMode.Disabled)
                 .copy(database = "FREEPDB1;foo")
-        assertFailsWith<IllegalArgumentException> { Adapter.connect(badOracle, "pw") }
+        val oracleError =
+            assertFailsWith<InvalidConnectionException> { Adapter.connect(badOracle, "pw") }
+        assertIs<IllegalArgumentException>(oracleError)
 
         val badMysql =
             connection(Dialect.MySql, 3306, TransportSecurityMode.Disabled)
                 .copy(database = "safedb_test?foo=bar")
-        assertFailsWith<IllegalArgumentException> { Adapter.connect(badMysql, "pw") }
+        val mysqlError =
+            assertFailsWith<InvalidConnectionException> { Adapter.connect(badMysql, "pw") }
+        assertIs<IllegalArgumentException>(mysqlError)
+
+        val blockedDriverProp =
+            connection(Dialect.Postgres, 5432, TransportSecurityMode.Disabled)
+                .copy(driverProperties = listOf(DriverProperty("loggerLevel", "TRACE")))
+        val expectedMessage = blockedDriverProp.validate().exceptionOrNull()?.message
+        val propError =
+            assertFailsWith<InvalidConnectionException> { Adapter.connect(blockedDriverProp, "pw") }
+        assertEquals(expectedMessage, propError.message)
         Unit
     }
 

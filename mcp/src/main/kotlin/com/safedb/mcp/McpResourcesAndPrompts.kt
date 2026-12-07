@@ -1,6 +1,7 @@
 package com.safedb.mcp
 
 import com.safedb.adapter.ConnectionFailedException
+import com.safedb.model.InvalidConnectionException
 import com.safedb.secrets.PasswordNotFoundException
 import com.safedb.service.ConnectionNotFoundException
 import com.safedb.service.SafeDbService
@@ -256,6 +257,12 @@ private suspend fun runMcpResource(
         throw error
     } catch (_: ConnectionNotFoundException) {
         throw McpException(RPCError.ErrorCode.RESOURCE_NOT_FOUND, "Connection not found")
+    } catch (error: InvalidConnectionException) {
+        throw McpException(
+            RESOURCE_CONNECTION_FAILED_CODE,
+            error.message?.takeIf(String::isNotBlank) ?: fallback,
+            buildJsonObject { put("error", "connection_failed") },
+        )
     } catch (error: ConnectionFailedException) {
         throw McpException(
             RESOURCE_CONNECTION_FAILED_CODE,

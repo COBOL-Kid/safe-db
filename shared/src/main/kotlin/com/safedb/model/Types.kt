@@ -62,6 +62,8 @@ fun Dialect.displayName(): String =
 
 @Serializable data class DriverProperty(val name: String, val value: String)
 
+class InvalidConnectionException(message: String) : IllegalArgumentException(message)
+
 private val SENSITIVE_DRIVER_PROPERTY_FRAGMENTS =
     listOf(
         "password",
@@ -518,7 +520,7 @@ fun isReservedDriverPropertyName(dialect: Dialect, name: String): Boolean {
 fun validateDriverProperties(dialect: Dialect, properties: List<DriverProperty>): Result<Unit> {
     if (properties.size > MAX_DRIVER_PROPERTIES) {
         return Result.failure(
-            IllegalArgumentException(
+            InvalidConnectionException(
                 "At most $MAX_DRIVER_PROPERTIES driver parameters are allowed",
             ),
         )
@@ -526,51 +528,51 @@ fun validateDriverProperties(dialect: Dialect, properties: List<DriverProperty>)
     val seen = mutableSetOf<String>()
     properties.forEach { property ->
         if (property.name.isBlank()) {
-            return Result.failure(IllegalArgumentException("Driver parameter names are required"))
+            return Result.failure(InvalidConnectionException("Driver parameter names are required"))
         }
         if (property.name != property.name.trim()) {
             return Result.failure(
-                IllegalArgumentException(
+                InvalidConnectionException(
                     "Driver parameter names cannot start or end with whitespace",
                 ),
             )
         }
         if (property.name.length > MAX_DRIVER_PROPERTY_NAME_LENGTH) {
             return Result.failure(
-                IllegalArgumentException(
+                InvalidConnectionException(
                     "Driver parameter names cannot exceed $MAX_DRIVER_PROPERTY_NAME_LENGTH characters",
                 ),
             )
         }
         if (property.value.length > MAX_DRIVER_PROPERTY_VALUE_LENGTH) {
             return Result.failure(
-                IllegalArgumentException(
+                InvalidConnectionException(
                     "Driver parameter values cannot exceed $MAX_DRIVER_PROPERTY_VALUE_LENGTH characters",
                 ),
             )
         }
         if (property.name.any(Char::isISOControl) || property.value.any(Char::isISOControl)) {
             return Result.failure(
-                IllegalArgumentException("Driver parameters cannot contain control characters"),
+                InvalidConnectionException("Driver parameters cannot contain control characters"),
             )
         }
         if (dialect == Dialect.Db2 && (';' in property.name || ';' in property.value)) {
             return Result.failure(
-                IllegalArgumentException(
+                InvalidConnectionException(
                     "Db2 driver parameters cannot contain ';'; the JDBC URL uses it as a separator",
                 ),
             )
         }
         if (isSensitiveDriverPropertyName(property.name)) {
             return Result.failure(
-                IllegalArgumentException(
+                InvalidConnectionException(
                     "Driver parameter '${property.name}' may contain a secret and cannot be saved",
                 ),
             )
         }
         if (isReservedDriverPropertyName(dialect, property.name)) {
             return Result.failure(
-                IllegalArgumentException(
+                InvalidConnectionException(
                     "Driver parameter '${property.name}' is managed by Safe-DB",
                 ),
             )
@@ -578,17 +580,17 @@ fun validateDriverProperties(dialect: Dialect, properties: List<DriverProperty>)
         val canonical =
             canonicalAllowedDriverPropertyName(dialect, property.name)
                 ?: return Result.failure(
-                    IllegalArgumentException(
+                    InvalidConnectionException(
                         "Driver parameter '${property.name}' is not supported for ${dialect.displayName()} " +
                             "(supported: ${allowedDriverPropertyNames(dialect).joinToString(", ")})",
                     ),
                 )
         validateAllowedDriverPropertyValue(dialect, property.name, property.value)?.let { reason ->
-            return Result.failure(IllegalArgumentException(reason))
+            return Result.failure(InvalidConnectionException(reason))
         }
         if (!seen.add(canonical.lowercase())) {
             return Result.failure(
-                IllegalArgumentException("Driver parameter names must be unique (ignoring case)"),
+                InvalidConnectionException("Driver parameter names must be unique (ignoring case)"),
             )
         }
     }
@@ -627,32 +629,32 @@ internal fun isValidIpv6HostLiteral(host: String): Boolean {
 
 fun validateConnectionHost(dialect: Dialect?, host: String): Result<Unit> {
     if (host.trim().isEmpty()) {
-        return Result.failure(IllegalArgumentException("Host is required"))
+        return Result.failure(InvalidConnectionException("Host is required"))
     }
     if (host.any(Char::isISOControl)) {
         return Result.failure(
-            IllegalArgumentException("Host cannot contain control characters"),
+            InvalidConnectionException("Host cannot contain control characters"),
         )
     }
     if (host.any(Char::isWhitespace)) {
-        return Result.failure(IllegalArgumentException("Host cannot contain whitespace"))
+        return Result.failure(InvalidConnectionException("Host cannot contain whitespace"))
     }
     if (host.any { it in INVALID_HOST_CHARS }) {
         return Result.failure(
-            IllegalArgumentException(
+            InvalidConnectionException(
                 "Host cannot contain ';', '/', '?', '#', '@', '=', '&', ',', '\\', '{', or '}'",
             ),
         )
     }
     if ((':' in host || '[' in host || ']' in host) && !isValidIpv6HostLiteral(host)) {
-        return Result.failure(IllegalArgumentException("Host contains invalid characters"))
+        return Result.failure(InvalidConnectionException("Host contains invalid characters"))
     }
     if (
         dialect == Dialect.Oracle &&
             !isValidIpv6HostLiteral(host) &&
             host.any { !isAsciiConnectChar(it) }
     ) {
-        return Result.failure(IllegalArgumentException("Host contains invalid characters"))
+        return Result.failure(InvalidConnectionException("Host contains invalid characters"))
     }
     return Result.success(Unit)
 }
@@ -663,16 +665,16 @@ fun validateConnectionDatabase(
     fieldLabel: String = "Database",
 ): Result<Unit> {
     if (database.trim().isEmpty()) {
-        return Result.failure(IllegalArgumentException("$fieldLabel is required"))
+        return Result.failure(InvalidConnectionException("$fieldLabel is required"))
     }
     if (database.any(Char::isISOControl)) {
         return Result.failure(
-            IllegalArgumentException("$fieldLabel cannot contain control characters"),
+            InvalidConnectionException("$fieldLabel cannot contain control characters"),
         )
     }
     if (database.any { it in INVALID_DATABASE_CHARS }) {
         return Result.failure(
-            IllegalArgumentException(
+            InvalidConnectionException(
                 "$fieldLabel cannot contain ';', '/', '?', '#', '@', '=', '&', '\\', '{', or '}'",
             ),
         )
@@ -682,13 +684,13 @@ fun validateConnectionDatabase(
     // properties.
     if (dialect == Dialect.Db2 && ':' in database) {
         return Result.failure(
-            IllegalArgumentException(
+            InvalidConnectionException(
                 "$fieldLabel cannot contain ':', ';', '/', '?', '#', '@', '=', '&', '\\', '{', or '}'",
             ),
         )
     }
     if (dialect == Dialect.Oracle && database.any { !isAsciiConnectChar(it) }) {
-        return Result.failure(IllegalArgumentException("$fieldLabel contains invalid characters"))
+        return Result.failure(InvalidConnectionException("$fieldLabel contains invalid characters"))
     }
     return Result.success(Unit)
 }
@@ -749,13 +751,13 @@ data class ConnectionDef(
     fun validate(): Result<Unit> {
         if (version != CURRENT_CONNECTION_VERSION) {
             return Result.failure(
-                IllegalArgumentException(
+                InvalidConnectionException(
                     "Unsupported connection version $version; expected $CURRENT_CONNECTION_VERSION",
                 ),
             )
         }
         if (id.trim().isEmpty())
-            return Result.failure(IllegalArgumentException("Connection id is required"))
+            return Result.failure(InvalidConnectionException("Connection id is required"))
         validateConnectionHost(dialect, host).getOrElse {
             return Result.failure(it)
         }
@@ -763,9 +765,9 @@ data class ConnectionDef(
             return Result.failure(it)
         }
         if (username.trim().isEmpty())
-            return Result.failure(IllegalArgumentException("Username is required"))
+            return Result.failure(InvalidConnectionException("Username is required"))
         if (port !in 1..65535) {
-            return Result.failure(IllegalArgumentException("Port must be between 1 and 65535"))
+            return Result.failure(InvalidConnectionException("Port must be between 1 and 65535"))
         }
         if (
             dialect == Dialect.Oracle &&
@@ -773,7 +775,9 @@ data class ConnectionDef(
                 transportSecurity.oracleWalletLocation.isNullOrBlank()
         ) {
             return Result.failure(
-                IllegalArgumentException("Verified Oracle TCPS requires an Oracle wallet location"),
+                InvalidConnectionException(
+                    "Verified Oracle TCPS requires an Oracle wallet location",
+                ),
             )
         }
         validateDriverProperties(dialect, driverProperties).getOrElse {

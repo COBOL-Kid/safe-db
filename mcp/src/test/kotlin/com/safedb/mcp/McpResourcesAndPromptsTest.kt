@@ -8,6 +8,7 @@ import com.safedb.explore.PivotDimension
 import com.safedb.explore.PivotMeasure
 import com.safedb.model.ColumnInfo
 import com.safedb.model.Dialect
+import com.safedb.model.InvalidConnectionException
 import com.safedb.model.Schema
 import com.safedb.model.TableInfo
 import com.safedb.secrets.PasswordNotFoundException
@@ -307,6 +308,22 @@ class McpResourcesAndPromptsTest {
             assertEquals(
                 "Password not found for this connection.",
                 toolError.getValue("message").jsonPrimitive.content,
+            )
+
+            service.schemaError =
+                InvalidConnectionException(
+                    "Driver parameter 'loggerLevel' is not supported for PostgreSQL",
+                )
+            val invalidConnection =
+                assertFailsWith<McpException> { client.readText("safedb://connections/c1/tables") }
+            assertEquals(-32003, invalidConnection.code)
+            assertEquals(
+                "Driver parameter 'loggerLevel' is not supported for PostgreSQL",
+                invalidConnection.message,
+            )
+            assertEquals(
+                "connection_failed",
+                invalidConnection.data?.jsonObject?.get("error")?.jsonPrimitive?.content,
             )
         }
     }
