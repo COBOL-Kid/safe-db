@@ -160,6 +160,7 @@ internal constructor(
 
     override suspend fun getSchema(connectionId: String): Schema {
         val def = configStore.get(connectionId) ?: throw ConnectionNotFoundException()
+        def.validate().getOrThrow()
         val password = SecretsManager.passwordForDefinition(def).getOrThrow()
         val adapter = adapterFactory.connect(def, password)
         return try {
@@ -288,6 +289,7 @@ internal constructor(
         block: suspend (def: ConnectionDef, session: QuerySession, settings: Settings) -> T,
     ): T {
         val def = configStore.get(connectionId) ?: throw ConnectionNotFoundException()
+        def.validate().getOrThrow()
         val password = SecretsManager.passwordForDefinition(def).getOrThrow()
         val settings = settingsStore.load()
         val session =

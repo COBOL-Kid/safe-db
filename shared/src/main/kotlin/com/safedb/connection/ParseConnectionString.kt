@@ -1,10 +1,11 @@
 package com.safedb.connection
 
-import com.safedb.adapter.jdbcAuthority
 import com.safedb.model.Dialect
 import com.safedb.model.DriverProperty
 import com.safedb.model.TransportSecurity
 import com.safedb.model.TransportSecurityMode
+import com.safedb.model.canonicalAllowedDriverPropertyName
+import com.safedb.model.displayName
 import com.safedb.model.isReservedDriverPropertyName
 import com.safedb.model.isSensitiveDriverPropertyName
 import com.safedb.model.mySqlSslMode
@@ -38,29 +39,34 @@ private data class MutableTransport(
     var explicit: Boolean = false,
 )
 
-private fun defaultPortFor(dialect: Dialect): Int =
-    DIALECTS.first { it.value == dialect }.defaultPort
-
-fun parseConnectionString(input: String): ParsedConnection {
+fun parseConnectionString(
+    input: String,
+    surface: ConnectionUiSurface = ConnectionUiSurface.Desktop,
+): ParsedConnection {
     val raw = input.trim()
     if (raw.isEmpty()) throw ConnectionStringParseError("Paste a connection string to continue.")
 
     return when {
         matchesPrefix(raw, "^jdbc:postgresql://") -> parsePostgresJdbc(raw)
         matchesPrefix(raw, "^postgres(?:ql)?://") -> parsePostgresUri(raw)
-        matchesPrefix(raw, "^jdbc:mysql://") -> parseMysqlJdbc(raw)
-        matchesPrefix(raw, "^mysql://") -> parseMysqlUri(raw)
+        matchesPrefix(raw, "^jdbc:mysql://") -> parseMysqlJdbc(raw, surface)
+        matchesPrefix(raw, "^mysql://") -> parseMysqlUri(raw, surface)
         matchesPrefix(raw, "^jdbc:sqlserver://") -> parseSqlServerJdbc(raw)
         matchesPrefix(raw, "^(?:sqlserver|mssql)://") -> parseSqlServerUri(raw)
         matchesPrefix(raw, "^jdbc:db2://") -> parseDb2Jdbc(raw)
         matchesPrefix(raw, "^jdbc:oracle:thin:") ||
             matchesPrefix(raw, "^@?tcps?:") ||
-            raw.startsWith("@//") -> parseOracle(raw)
+            raw.startsWith("@//") -> parseOracle(raw, surface)
 
         looksLikeSqlServerKeyValue(raw) -> parseSqlServerKeyValue(raw)
         else ->
             throw ConnectionStringParseError(
-                "This connection string format is not recognized. Enter connection details below, or paste a PostgreSQL, MySQL, SQL Server, Oracle, or Db2 URL.",
+                when (surface) {
+                    ConnectionUiSurface.Desktop ->
+                        "This connection string format is not recognized. Enter connection details below, or paste a PostgreSQL, MySQL, SQL Server, Oracle, or Db2 URL."
+                    ConnectionUiSurface.McpCli ->
+                        "This connection string format is not recognized. Press Enter for guided setup, or paste a PostgreSQL, MySQL, SQL Server, Oracle, or Db2 URL."
+                },
             )
     }
 }
@@ -133,7 +139,7 @@ private fun parsePostgresUri(raw: String): ParsedConnection {
 private fun parsePostgresJdbc(raw: String): ParsedConnection =
     parsePostgresUri(raw.replace(Regex("^jdbc:", RegexOption.IGNORE_CASE), ""))
 
-private fun parseMysqlUri(raw: String): ParsedConnection {
+private fun parseMysqlUri(raw: String, surface: ConnectionUiSurface): ParsedConnection {
     val url = parseUrl(raw, "MySQL")
     val sslMode =
         lowercaseParam(url, "ssl-mode")
@@ -145,7 +151,7 @@ private fun parseMysqlUri(raw: String): ParsedConnection {
             urlQueryPairs(url),
             setOf("ssl-mode", "ssl_mode", "sslmode", "ssl-ca", "ssl_ca"),
         )
-    val warnings = sslCaWarnings(url) + extracted.warnings
+    val warnings = sslCaWarnings(url, surface) + extracted.warnings
     return baseResult(
         dialect = Dialect.MySql,
         host = url.host,
@@ -160,8 +166,8 @@ private fun parseMysqlUri(raw: String): ParsedConnection {
     )
 }
 
-private fun parseMysqlJdbc(raw: String): ParsedConnection =
-    parseMysqlUri(raw.replace(Regex("^jdbc:", RegexOption.IGNORE_CASE), ""))
+private fun parseMysqlJdbc(raw: String, surface: ConnectionUiSurface): ParsedConnection =
+    parseMysqlUri(raw.replace(Regex("^jdbc:", RegexOption.IGNORE_CASE), ""), surface)
 
 private fun parseSqlServerUri(raw: String): ParsedConnection {
     val url = parseUrl(raw, "SQL Server")
@@ -297,9 +303,7 @@ private fun parseDb2Jdbc(raw: String): ParsedConnection {
         remainder.removePrefix(":").split(';').filter(String::isNotEmpty).map { segment ->
             val eqIndex = segment.indexOf('=')
             if (eqIndex < 0) {
-                throw ConnectionStringParseError(
-                    "Db2 connection string has a malformed property '$segment'.",
-                )
+                throw ConnectionStringParseError("Db2 connection string has a malformed property.")
             }
             segment.substring(0, eqIndex).trim() to segment.substring(eqIndex + 1)
         }
@@ -385,28 +389,40 @@ private fun sanitizeDb2Input(raw: String): String {
     return head + safeTail.joinToString(";").takeIf(String::isNotEmpty)?.let { "$it;" }.orEmpty()
 }
 
-private fun parseOracle(raw: String): ParsedConnection {
+private fun parseOracle(raw: String, surface: ConnectionUiSurface): ParsedConnection {
+    val hasOraclePrefix = matchesPrefix(raw, "^jdbc:oracle:thin:")
     var rest = raw.replace(Regex("^jdbc:oracle:thin:", RegexOption.IGNORE_CASE), "")
     var username = ""
     var password: String? = null
 
     if (!rest.startsWith("@")) {
-        val atIndex = findOracleAuthSeparator(rest)
-        if (atIndex > -1) {
-            val auth = rest.substring(0, atIndex)
-            rest = rest.substring(atIndex)
-            val slashIndex = auth.indexOf('/')
-            if (slashIndex > -1) {
-                username = auth.substring(0, slashIndex)
-                password = auth.substring(slashIndex + 1)
+        if (hasOraclePrefix) {
+            val atIndex = findOracleAuthSeparator(rest, hasOraclePrefix = true)
+            if (atIndex > -1) {
+                val auth = rest.substring(0, atIndex)
+                rest = rest.substring(atIndex)
+                val slashIndex = auth.indexOf('/')
+                if (slashIndex > -1) {
+                    username = auth.substring(0, slashIndex)
+                    password = auth.substring(slashIndex + 1)
+                }
+            } else {
+                throw ConnectionStringParseError("Oracle connection string is not a valid URL.")
             }
+        } else if (hasPrefixlessTcpsCredentials(rest)) {
+            throw ConnectionStringParseError("Oracle connection string is not a valid URL.")
         }
     }
 
     rest = rest.removePrefix("@")
-    if (matchesPrefix(rest, "^\\(description=")) {
+    if (matchesPrefix(rest, "^\\(\\s*description\\s*=")) {
         throw ConnectionStringParseError(
-            "Oracle TNS DESCRIPTION blocks are not supported. Enter connection details below or paste an Easy Connect URL.",
+            when (surface) {
+                ConnectionUiSurface.Desktop ->
+                    "Oracle TNS DESCRIPTION blocks are not supported. Enter connection details below or paste an Easy Connect URL."
+                ConnectionUiSurface.McpCli ->
+                    "Oracle TNS DESCRIPTION blocks are not supported. Press Enter for guided setup or paste an Easy Connect URL."
+            },
         )
     }
 
@@ -415,6 +431,9 @@ private fun parseOracle(raw: String): ParsedConnection {
     rest = rest.replace(Regex("^tcps?:", RegexOption.IGNORE_CASE), "").replace(Regex("^//"), "")
 
     val pseudoUrl = parseUrl("$protocol://$rest", "Oracle")
+    if (pseudoUrl.rawUserInfo != null) {
+        throw ConnectionStringParseError("Oracle connection string is not a valid URL.")
+    }
     val walletLocation =
         paramValue(pseudoUrl, "wallet_location") ?: paramValue(pseudoUrl, "walletLocation")
     val mode =
@@ -651,16 +670,24 @@ private fun extractDriverProperties(
             isReservedDriverPropertyName(dialect, name) ->
                 warnings += "Driver parameter '$name' is managed by Safe-DB and was not imported."
             else -> {
-                val property = DriverProperty(name, value)
-                val error = validateDriverProperties(dialect, listOf(property)).exceptionOrNull()
-                if (error != null) {
-                    warnings += "Driver parameter '$name' was not imported: ${error.message}."
+                val canonical = canonicalAllowedDriverPropertyName(dialect, name)
+                if (canonical == null) {
+                    warnings +=
+                        "Driver parameter '$name' is not supported for ${dialect.displayName()} and was not imported."
                 } else {
-                    if (properties.remove(normalized) != null) {
-                        warnings +=
-                            "Driver parameter '$name' appeared more than once; the last value was imported."
+                    val property = DriverProperty(name, value)
+                    val error =
+                        validateDriverProperties(dialect, listOf(property)).exceptionOrNull()
+                    if (error != null) {
+                        warnings += "Driver parameter '$name' was not imported: ${error.message}."
+                    } else {
+                        val canonicalKey = canonical.lowercase()
+                        if (properties.remove(canonicalKey) != null) {
+                            warnings +=
+                                "Driver parameter '$name' appeared more than once; the last value was imported."
+                        }
+                        properties[canonicalKey] = property
                     }
-                    properties[normalized] = property
                 }
             }
         }
@@ -668,10 +695,15 @@ private fun extractDriverProperties(
     return ExtractedDriverProperties(properties.values.toList(), warnings.distinct())
 }
 
-private fun sslCaWarnings(url: ParsedUrl): List<String> =
+private fun sslCaWarnings(url: ParsedUrl, surface: ConnectionUiSurface): List<String> =
     if (paramValue(url, "ssl-ca") != null || paramValue(url, "ssl_ca") != null) {
         listOf(
-            "A CA path was included in the URL and was not imported. Configure custom trust through launch-profile JSON.",
+            when (surface) {
+                ConnectionUiSurface.Desktop ->
+                    "A CA path was included in the URL and was not imported. Configure custom trust through launch-profile JSON."
+                ConnectionUiSurface.McpCli ->
+                    "A CA path was included in the URL and was not imported. MCP does not load desktop launch profiles; MySQL uses the JVM trust store."
+            },
         )
     } else {
         emptyList()
@@ -935,14 +967,12 @@ internal fun encodeComponent(value: String): String =
 
 private fun encodeSqlServerPropertyValue(value: String): String = "{${value.replace("}", "}}")}}"
 
-private fun formatAuthorityHostPort(host: String, port: Int): String = jdbcAuthority(host, port)
-
 fun formatConnectionString(def: com.safedb.model.ConnectionDef): String {
     val properties =
         def.driverProperties.joinToString("&") {
             "${encodeComponent(it.name)}=${encodeComponent(it.value)}"
         }
-    val authority = formatAuthorityHostPort(def.host, def.port)
+    val authority = formatHostPort(def.host, def.port)
     return when (def.dialect) {
         Dialect.Postgres -> {
             val sslMode = def.transportSecurity.mode.postgresSslMode()

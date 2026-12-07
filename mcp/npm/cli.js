@@ -77,10 +77,28 @@ function launch({
 
 function main() {
   const child = launch();
-  child.on('error', (error) => fail(error.message));
+  const handleSigint = () => {
+    if (
+      process.platform !== 'win32' &&
+      child.exitCode === null &&
+      child.signalCode === null
+    ) {
+      try {
+        child.kill('SIGINT');
+      } catch {
+        // Child already exited.
+      }
+    }
+  };
+  process.on('SIGINT', handleSigint);
+  child.on('error', (error) => {
+    process.off('SIGINT', handleSigint);
+    fail(error.message);
+  });
   child.on('exit', (code, signal) => {
+    process.off('SIGINT', handleSigint);
     if (signal) {
-      process.exit(1);
+      process.exit(signal === 'SIGINT' ? 130 : 1);
     }
     process.exit(code ?? 1);
   });

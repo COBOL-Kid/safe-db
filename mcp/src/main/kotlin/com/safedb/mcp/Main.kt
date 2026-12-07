@@ -54,7 +54,7 @@ fun main(args: Array<String>) {
                         command,
                         service,
                         SystemCliIo,
-                        tty = System.console() != null,
+                        tty = SystemCliIo.isTerminal(),
                     )
                 }
                 if (code != 0) exitProcess(code)

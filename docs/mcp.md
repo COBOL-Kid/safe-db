@@ -55,7 +55,7 @@ Add connections with the human CLI, not with tools. Passwords are never flags.
 
 ```text
 safe-db-mcp
-safe-db-mcp setup
+safe-db-mcp setup [options]
 safe-db-mcp connections add [options]
 safe-db-mcp connections list
 safe-db-mcp connections delete <id>
@@ -72,25 +72,32 @@ safe-db-mcp recipes import /absolute/path/recipe.json
 safe-db-mcp recipes export <recipe_id>
 ```
 
-Example:
+Examples:
 
 ```text
+safe-db-mcp setup
 safe-db-mcp setup --dialect mysql --database app --username readonly --password-file /absolute/path
 ```
 
-`setup` and `connections add` are the same command. On a TTY they prompt for missing fields and a no-echo password; non-interactive use requires `--password-file`. They validate fields and verify that the trimmed connection name is unique (ignoring case) before testing the connection (same ~10s driver connect timeout as the desktop app), then call `createConnection`. They refuse when `SAFEDB_KEYCHAIN_BACKEND=disabled` so a connection that cannot authenticate after the process exits is not saved. Connection IDs remain the keys for CLI commands and tools.
+`setup` and `connections add` are the same command and share one flag-resolution and defaults model:
+
+- **Full wizard on a TTY (no connection target flags `--dialect`, `--host`, `--port`, `--database`, `--username`, `--transport`, `--oracle-wallet`; `--name` and `--password-file` optional):** opens an interactive wizard with numbered dialect and per-dialect TLS transport menus or hidden connection-string paste (preserving only Safe DB's per-dialect allowlist of read-only driver parameters and warning when dropping secret-bearing, Safe DB–managed, or unsupported options), inline field validation, a review/edit step before testing, and an edit/retry loop if the live connection test fails (respecting `NO_COLOR`, `CLICOLOR=0`, `FORCE_COLOR=0`, and `TERM=dumb`).
+- **Partial flags on a TTY:** pre-fills provided flags, applies standard defaults for omitted optional fields (`localhost`, dialect default port, `name = database` or a unique variant, host-inferred TLS), prompts only for missing required fields (`--dialect`, `--database`, `--username`, `--oracle-wallet` when Oracle TCPS is active, and password), and always shows the review screen before testing and saving.
+- **Non-interactive (off a TTY, or on a TTY when all required fields plus `--password-file` are supplied):** applies defaults without prompting and exits `2` immediately on missing or invalid flags.
+
+Both `--dialect` and `--transport` accept common aliases (such as `pg`, `postgresql`, `sqlserver`, `off`, `require`, or `verify-full`) in both flags and interactive prompts, and transport modes unsupported by a dialect are normalized to that dialect's equivalent mode. Canceling interactive setup with `Ctrl-D`, answering `n` at the review prompt, or choosing `Cancel without saving` prints `Setup canceled; nothing was saved.` and exits `130`; pressing `Ctrl-C` exits `130` immediately without printing that message (nothing is saved and terminal echo is restored). Both modes verify that the trimmed connection name is unique (ignoring case) before testing the connection (same ~10s driver connect timeout as the desktop app), then call `createConnection` (save failures after a successful test exit `1` directly without entering the connection-test retry loop). They refuse when `SAFEDB_KEYCHAIN_BACKEND=disabled` so a connection that cannot authenticate after the process exits is not saved. Connection IDs remain the keys for CLI commands and tools.
 
 | Flag | Notes |
 | --- | --- |
 | `--name` | Defaults to the database name when omitted; an explicit blank `--name` is rejected |
-| `--dialect` | `postgres`, `mysql`, `mssql`, `oracle`, or `db2` |
-| `--host` | Defaults to `localhost` |
+| `--dialect` | `postgres`, `mysql`, `mssql`, `oracle`, or `db2` (also accepts aliases such as `pg`, `postgresql`, `sqlserver`, `oracledb`, `ibm db2`) |
+| `--host` | Defaults to `localhost`; an explicit blank `--host` is rejected |
 | `--port` | Dialect default when omitted |
-| `--database` | Required |
-| `--username` | Required |
+| `--database` | Required; an explicit blank `--database` is rejected |
+| `--username` | Required; an explicit blank `--username` is rejected |
 | `--password-file` | Absolute path; one UTF-8 line; owner-only (`0600`). Setup copies the secret into the credential store. |
-| `--transport` | `disabled`, `encrypt-only`, `verify-ca`, or `verify-identity`. Off a TTY, defaults from host location. Db2 honors `disabled` and `verify-identity`; other modes connect with `sslConnection=true` and JCC BASIC hostname checks. |
-| `--oracle-wallet` | Absolute path; required for Oracle when transport is not `disabled`. Db2 uses JVM trust and needs no wallet |
+| `--transport` | `disabled`, `encrypt-only`, `verify-ca`, or `verify-identity` (also accepts aliases such as `off`, `require`, `verify-full`). Defaults from host location (`disabled` on local hosts, `verify-identity` remotely) and is normalized per dialect: SQL Server maps `verify-ca` to `verify-identity`, Oracle maps `encrypt-only` to `verify-ca`, and Db2 maps all TLS modes to `verify-identity` (`sslConnection=true` with JCC BASIC hostname checks). |
+| `--oracle-wallet` | Absolute path; required for Oracle when transport is not `disabled` (an explicit blank `--oracle-wallet` is rejected). Db2 uses JVM trust and needs no wallet |
 
 `--password`, `--password=...`, `-p`, and `-p=...` are rejected. Value-taking flags accept values starting with `-` (such as `--name -test` or `--default-schema -reporting`) unless the token is a known flag name. Do not put host, user, database, or password in environment variables.
 
@@ -206,7 +213,7 @@ Resources return bounded JSON objects matching the tools and share the schema ca
 | Resource | Contents |
 | --- | --- |
 | `safedb://connections` | `{connections: [...], total_count, truncated}` capped at `LIST_MAX_LIMIT` (200) saved connections (`id`, `name`, `dialect`, `database`). No secrets. |
-| `safedb://connections/{connection_id}/tables` | `{tables: [...], total_count, truncated}` capped at `LIST_MAX_LIMIT` (200) tables for one connection, with `schema`, `name`, `qualified_name`, `size_class`, and `column_count` (matching `list_tables`). Honors `blocked_schemas`; omits Db2 `EXPLAIN_*` / `ADVISE_*` internal tables. Unknown connection → MCP resource-not-found (`-32002`); connection or credential lookup failures → `-32003` with `data: {"error": "connection_failed"}`. |
+| `safedb://connections/{connection_id}/tables` | `{tables: [...], total_count, truncated}` capped at `LIST_MAX_LIMIT` (200) tables for one connection, with `schema`, `name`, `qualified_name`, `size_class`, and `column_count` (matching `list_tables`). Honors `blocked_schemas`; omits Db2 `EXPLAIN_*` / `ADVISE_*` internal tables. Unknown connection → MCP resource-not-found (`-32002`); invalid saved connection settings, connection failures, or credential lookup failures → `-32003` with `data: {"error": "connection_failed"}`. |
 | `safedb://results/{result_id}/summary` | Column summary of the in-memory sample: `row_count`, `sample_capped`, and per-column `null_count`, min/max, and distinct values. Unknown or expired `result_id` → MCP resource-not-found (`-32002`). |
 
 Unexpected resource errors log only the exception class name to stderr and return internal error (`-32603`).
@@ -266,7 +273,7 @@ Every tool error is JSON `{error, message, warnings}` with `isError=true`. Extra
 | `validation` / `compilation` / `execution` | Same meanings as [`QueryError`](../shared/src/main/kotlin/com/safedb/query/QueryCore.kt). Plan-check timeout or connection/I/O failure is `execution` with a short message (no driver dump), not a confirm prompt. |
 | `risk_gate` | Includes a slim `risk` summary. Rewrite the query. Do not retry the same query. |
 | `confirmation_required` | Includes `reasons` and a `confirmation` object. Show the reasons to the user, then retry the same tool (`run_query`, `run_saved_query`, `delete_connection`, or `delete_saved_query`) with that object. Do not auto-confirm. Do not invent the object. Confirmations are bound to the SQL and connection; tampered objects are rejected. Because MCP confirmations are protocol payloads without elicitation, the server cannot verify whether a human or the model/client approved a confirmation replay. A plan-check timeout is not this error. Failure to parse a MySQL `EXPLAIN FORMAT=JSON` plan (including Impossible WHERE / no matching const row) is not this error: the query runs under static risk. |
-| `connection` | Auth failure, a TLS handshake failure (the message says to check the transport setting), or the host could not be reached (including connect timeout). |
+| `connection` | Invalid saved connection settings (such as a blocked or unsupported driver parameter), missing credentials, auth failure, a TLS handshake failure (the message says to check the transport setting), or the host could not be reached (including connect timeout). |
 | `internal` | Unexpected store or runtime failure. |
 
 ## Result store
@@ -281,7 +288,7 @@ On put it also writes `{dataDir}/results/{result_id}.jsonl` for LRU accounting: 
 
 `summarize_result` reports per-column `null_count`, min/max, and up to 8 distinct flattened values (`distinct_truncated` if more). Numeric bounds order negative infinity below finite numbers and positive infinity above them, for floats and numeric-typed text. `NaN` and unparseable numeric text are excluded from bounds. Other text is ordered lexicographically; boolean bounds are supported. Bounds are omitted for binary columns and when there are no comparable values. `summarize_result` echoes `sample_capped` (omitted when false) from the original query.
 
-## Not in 1.2.0
+## Not in 1.2.1
 
 - Sharing macOS Keychain items with the signed desktop app
 - MCP tools that add or update a connection

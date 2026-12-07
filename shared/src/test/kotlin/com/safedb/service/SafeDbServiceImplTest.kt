@@ -14,6 +14,7 @@ import com.safedb.model.ExplainResult
 import com.safedb.model.FilterGroup
 import com.safedb.model.HistoryEntry
 import com.safedb.model.IndexInfo
+import com.safedb.model.InvalidConnectionException
 import com.safedb.model.MetadataCoverage
 import com.safedb.model.NormalizedQueryPlan
 import com.safedb.model.Outcome
@@ -31,6 +32,7 @@ import com.safedb.model.TableRef
 import com.safedb.model.TableSizeClass
 import com.safedb.model.TableSizeEstimate
 import com.safedb.model.TransportSecurity
+import com.safedb.model.TransportSecurityMode
 import com.safedb.query.QUERY_RISK_SCORE_VERSION
 import com.safedb.query.QueryError
 import com.safedb.query.QueryRiskSeverity
@@ -1047,6 +1049,106 @@ class SafeDbServiceImplTest {
                 dir.toFile().deleteRecursively()
             }
         }
+
+    @Test
+    fun legacySavedConnectionWithBlockedSettingFailsWithInvalidConnectionExceptionAcrossServiceOperations():
+        Unit = runBlocking {
+        SecretsManager.useStoreForTest(DisabledMemoryStore())
+        val dir = Files.createTempDirectory("safedb-service-legacy-invalid")
+        try {
+            val configStore = ConfigStore.new(dir)
+            val older =
+                ConnectionDef(
+                    id = "legacy-pg",
+                    name = "Legacy Postgres",
+                    dialect = Dialect.Postgres,
+                    host = "localhost",
+                    port = 5432,
+                    database = "app",
+                    username = "readonly",
+                    transportSecurity = TransportSecurity(mode = TransportSecurityMode.Disabled),
+                    driverProperties = listOf(DriverProperty("loggerLevel", "TRACE")),
+                )
+            val expectedMessage =
+                assertFailsWith<InvalidConnectionException> { older.validate().getOrThrow() }
+                    .message!!
+            configStore.save(older)
+
+            var adapterConnectCalls = 0
+            var sessionOpenCalls = 0
+            val service =
+                SafeDbServiceImpl(
+                    configStore = configStore,
+                    queryStore = QueryStore.new(dir),
+                    settingsStore = SettingsStore.new(dir),
+                    querySessionFactory =
+                        QuerySessionFactory { _, _ ->
+                            sessionOpenCalls++
+                            error("querySessionFactory should not be called for invalid connection")
+                        },
+                    adapterFactory =
+                        AdapterFactory { _, _ ->
+                            adapterConnectCalls++
+                            error("adapterFactory should not be called for invalid connection")
+                        },
+                )
+
+            // Fails with InvalidConnectionException even before checking SecretsManager.
+            assertEquals(
+                expectedMessage,
+                assertFailsWith<InvalidConnectionException> { service.getSchema(older.id) }.message,
+            )
+
+            // Still fails with InvalidConnectionException when a valid bound password is stored.
+            SecretsManager.savePasswordForDefinition(older, "secret").getOrThrow()
+            assertEquals(
+                expectedMessage,
+                assertFailsWith<InvalidConnectionException> { service.testConnection(older, null) }
+                    .message,
+            )
+            assertEquals(
+                expectedMessage,
+                assertFailsWith<InvalidConnectionException> { service.getSchema(older.id) }.message,
+            )
+            assertEquals(
+                expectedMessage,
+                assertFailsWith<InvalidConnectionException> {
+                        service.runQuery(QueryRunRequest(older.id, sampleQuerySpec()))
+                    }
+                    .message,
+            )
+            assertEquals(
+                expectedMessage,
+                assertFailsWith<InvalidConnectionException> {
+                        service.runQueryWithSchema(older.id) { _, _, _ -> sampleQuerySpec() }
+                    }
+                    .message,
+            )
+            assertEquals(
+                expectedMessage,
+                assertFailsWith<InvalidConnectionException> {
+                        service.assessQuery(QueryRunRequest(older.id, sampleQuerySpec()))
+                    }
+                    .message,
+            )
+            assertEquals(
+                expectedMessage,
+                assertFailsWith<InvalidConnectionException> {
+                        service.assessQueryWithSchema(older.id) { _, _, _ -> sampleQuerySpec() }
+                    }
+                    .message,
+            )
+            assertEquals(0, adapterConnectCalls)
+            assertEquals(0, sessionOpenCalls)
+
+            // Listing and deleting older connections remain operational.
+            assertEquals(listOf(older), service.listConnections())
+            service.deleteConnection(older.id)
+            assertTrue(service.listConnections().isEmpty())
+        } finally {
+            dir.toFile().deleteRecursively()
+        }
+    }
 }
 
 private fun sampleQuerySpec() =

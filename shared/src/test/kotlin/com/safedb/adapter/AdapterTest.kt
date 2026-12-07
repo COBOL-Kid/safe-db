@@ -6,6 +6,7 @@ import com.safedb.model.ConnectionDef
 import com.safedb.model.Dialect
 import com.safedb.model.DriverProperty
 import com.safedb.model.ExplainResult
+import com.safedb.model.InvalidConnectionException
 import com.safedb.model.NormalizedQueryPlan
 import com.safedb.model.PlanAccessMethod
 import com.safedb.model.PlanRelationAccess
@@ -692,6 +693,73 @@ class AdapterTest {
     }
 
     @Test
+    fun datasourceCanonicalizesAllowedPropertiesDropsRiskyOnesAndPinsSafetyDefaults() {
+        val pgConfig =
+            createDataSourceConfig(
+                    connection(Dialect.Postgres, 5432, TransportSecurityMode.VerifyIdentity)
+                        .copy(
+                            driverProperties =
+                                listOf(
+                                    DriverProperty("application_name", "Safe-DB CLI"),
+                                    DriverProperty("CURRENTSCHEMA", "reporting"),
+                                    DriverProperty("socketFactory", "com.evil.Factory"),
+                                    DriverProperty("tcpKeepAlive", "not-a-bool"),
+                                ),
+                        ),
+                    "pw",
+                )
+                .dataSourceProperties
+
+        assertEquals("Safe-DB CLI", pgConfig.getProperty("ApplicationName"))
+        assertEquals("reporting", pgConfig.getProperty("currentSchema"))
+        assertNull(pgConfig.getProperty("application_name"))
+        assertNull(pgConfig.getProperty("CURRENTSCHEMA"))
+        assertNull(pgConfig.getProperty("socketFactory"))
+        assertNull(pgConfig.getProperty("tcpKeepAlive"))
+        assertEquals("always", pgConfig.getProperty("readOnlyMode"))
+
+        val mysqlConfig =
+            createDataSourceConfig(
+                    mysqlConnection(TransportSecurityMode.VerifyIdentity)
+                        .copy(
+                            driverProperties =
+                                listOf(
+                                    DriverProperty("serverTimezone", "UTC"),
+                                    DriverProperty("allowLoadLocalInfile", "true"),
+                                    DriverProperty("allowUrlInLocalInfile", "true"),
+                                    DriverProperty("allowMultiQueries", "true"),
+                                    DriverProperty("autoDeserialize", "true"),
+                                    DriverProperty(
+                                        "sessionVariables",
+                                        "transaction_read_only=0",
+                                    ),
+                                ),
+                        ),
+                    "pw",
+                )
+                .dataSourceProperties
+
+        assertEquals("UTC", mysqlConfig.getProperty("serverTimezone"))
+        assertNull(mysqlConfig.getProperty("sessionVariables"))
+        assertEquals("false", mysqlConfig.getProperty("allowLoadLocalInfile"))
+        assertEquals("false", mysqlConfig.getProperty("allowUrlInLocalInfile"))
+        assertEquals("false", mysqlConfig.getProperty("allowMultiQueries"))
+        assertEquals("false", mysqlConfig.getProperty("autoDeserialize"))
+
+        val db2Config =
+            createDataSourceConfig(
+                    connection(Dialect.Db2, 50000, TransportSecurityMode.Disabled)
+                        .copy(
+                            driverProperties = listOf(DriverProperty("CURRENTSCHEMA", "ANALYTICS")),
+                        ),
+                    "pw",
+                )
+                .dataSourceProperties
+        assertEquals("ANALYTICS", db2Config.getProperty("currentSchema"))
+        assertNull(db2Config.getProperty("CURRENTSCHEMA"))
+    }
+
+    @Test
     fun datasourcePinsConnectTimeoutsForEveryDialect() {
         val connectSeconds = (CONNECT_TIMEOUT_MS / 1000L).toString()
         val connectMillis = CONNECT_TIMEOUT_MS.toString()
@@ -1046,12 +1114,24 @@ class AdapterTest {
         val badOracle =
             connection(Dialect.Oracle, 1521, TransportSecurityMode.Disabled)
                 .copy(database = "FREEPDB1;foo")
-        assertFailsWith<IllegalArgumentException> { Adapter.connect(badOracle, "pw") }
+        val oracleError =
+            assertFailsWith<InvalidConnectionException> { Adapter.connect(badOracle, "pw") }
+        assertIs<IllegalArgumentException>(oracleError)
 
         val badMysql =
             connection(Dialect.MySql, 3306, TransportSecurityMode.Disabled)
                 .copy(database = "safedb_test?foo=bar")
-        assertFailsWith<IllegalArgumentException> { Adapter.connect(badMysql, "pw") }
+        val mysqlError =
+            assertFailsWith<InvalidConnectionException> { Adapter.connect(badMysql, "pw") }
+        assertIs<IllegalArgumentException>(mysqlError)
+
+        val blockedDriverProp =
+            connection(Dialect.Postgres, 5432, TransportSecurityMode.Disabled)
+                .copy(driverProperties = listOf(DriverProperty("loggerLevel", "TRACE")))
+        val expectedMessage = blockedDriverProp.validate().exceptionOrNull()?.message
+        val propError =
+            assertFailsWith<InvalidConnectionException> { Adapter.connect(blockedDriverProp, "pw") }
+        assertEquals(expectedMessage, propError.message)
         Unit
     }
 

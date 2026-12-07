@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.2.1
+
+Desktop app, MCP server (`safe-db-mcp` / `@safe-db/mcp`), and shared query engine. Version is `1.2.1` in `build.gradle.kts`; the MCP fat JAR is `safe-db-mcp-1.2.1-all.jar`; npm packages are stamped 1.2.1 at assemble time.
+
+- Revamped interactive `safe-db-mcp setup` / `connections add` CLI on a TTY with guided numbered dialect and per-dialect TLS menus, no-echo connection-string paste, inline validation, unified review/edit flow, live connection test with edit-and-retry loop, zero-dependency ANSI styling respecting `NO_COLOR`/`CLICOLOR=0`/`FORCE_COLOR=0`/`TERM=dumb`, and consistent Ctrl-D (`Setup canceled; nothing was saved.`, exit `130`) vs. Ctrl-C (immediate exit `130` with terminal echo restored via `mcp/npm/cli.js` `SIGINT` forwarding). Preserved non-interactive flag behavior and rejected explicit blank `--host`, `--database`, `--username`, and `--oracle-wallet` values.
+- Restricted saved JDBC `driver_properties` to a strict per-dialect allowlist with value validation (including hardened MySQL `sessionVariables`), canonicalized/filtered properties in `JdbcHelpers.createDataSourceConfig`, pinned read-only and safety defaults (`readOnlyMode=always` on PostgreSQL; `allowLoadLocalInfile`, `allowUrlInLocalInfile`, `allowMultiQueries`, and `autoDeserialize` disabled on MySQL), and surfaced supported parameters in the desktop Connection Form.
+- Hardened connection-string sanitization and Oracle parsing with linear-time balanced TNS validation, delimited password scrubbing, right-to-left auth separator detection, IPv6 bracket formatting, shared per-dialect `TransportSecurityOptions`, and structured `ConnectionFailureKind` tips.
+- Introduced `InvalidConnectionException` for connection, host, database, and driver-property validation, validated saved `ConnectionDef` entries up front in `SafeDbServiceImpl.getSchema` and `withQuerySession`, and surfaced validation errors cleanly in MCP tools (`connection` error code) and resources (`-32003` `connection_failed`) instead of generic `internal` errors.
+
 ## 1.2.0
 
 Desktop app, MCP server (`safe-db-mcp` / `@safe-db/mcp`), and shared query engine. Version is `1.2.0` in `build.gradle.kts`; the MCP fat JAR is `safe-db-mcp-1.2.0-all.jar`; npm packages are stamped 1.2.0 at assemble time.

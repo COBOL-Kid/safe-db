@@ -17,7 +17,7 @@ plugins {
 
 group = "com.safedb"
 
-version = "1.2.0"
+version = "1.2.1"
 
 kotlin { jvmToolchain(25) }
 
@@ -175,7 +175,6 @@ val koverIncludedClasses =
         "com.safedb.ui.ConnectionFormState*",
         "com.safedb.ui.ExploreTemplates*",
         "com.safedb.ui.ExploreUiModel*",
-        "com.safedb.ui.TransportSecurityOptions*",
         "com.safedb.ui.WorksheetColumnInteractions*",
         "com.safedb.ui.chart.*",
         "com.safedb.ui.util.*",

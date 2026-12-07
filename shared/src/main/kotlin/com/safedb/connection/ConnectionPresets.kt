@@ -20,6 +20,9 @@ val DIALECTS: List<DialectInfo> =
         DialectInfo(com.safedb.model.Dialect.Db2, "Db2", 50000),
     )
 
+fun defaultPortFor(dialect: com.safedb.model.Dialect): Int =
+    DIALECTS.first { it.value == dialect }.defaultPort
+
 fun transportPresetForLocation(location: DatabaseLocation): TransportSecurity =
     if (location == DatabaseLocation.Local) {
         TransportSecurity(mode = TransportSecurityMode.Disabled)
@@ -33,6 +36,22 @@ fun isLocalHost(host: String): Boolean {
         normalized == "127.0.0.1" ||
         normalized == "::1" ||
         normalized == "[::1]"
+}
+
+enum class ConnectionUiSurface {
+    Desktop,
+    McpCli,
+}
+
+fun formatHostPort(host: String, port: Int): String {
+    val trimmed = host.trim()
+    val literal =
+        if (':' in trimmed && !(trimmed.startsWith('[') && trimmed.endsWith(']'))) {
+            "[$trimmed]"
+        } else {
+            trimmed
+        }
+    return "$literal:$port"
 }
 
 fun inferLocation(host: String): DatabaseLocation =

@@ -1,6 +1,9 @@
 package com.safedb.ui
 
+import com.safedb.connection.displayedTransportMode
 import com.safedb.connection.formatConnectionString
+import com.safedb.connection.transportCompatibilityWarning
+import com.safedb.connection.transportOptionsFor
 import com.safedb.model.ConnectionDef
 import com.safedb.model.Dialect
 import com.safedb.model.DriverProperty
@@ -393,6 +396,32 @@ class ConnectionFormStateTest {
         state.updateDriverPropertyName(0, "clientSecret")
 
         assertTrue(state.validateForm()!!.contains("secret"))
+    }
+
+    @Test
+    fun unsupportedUrlAndManualDriverParametersAreWarnedOrRejected() {
+        val state = ConnectionFormState()
+        state.connectionString =
+            "postgresql://user:secret@db.example.com:5432/app?currentSchema=reporting&socketFactory=com.evil.F"
+
+        state.applyParsedInput()
+
+        assertEquals(
+            listOf("currentSchema" to "reporting"),
+            state.driverProperties.map { it.name to it.value },
+        )
+        assertTrue(
+            state.parseWarnings.any {
+                "socketFactory" in it && "not supported for PostgreSQL" in it
+            },
+        )
+
+        state.addDriverProperty()
+        state.updateDriverPropertyName(1, "socketFactory")
+        state.updateDriverPropertyValue(1, "com.evil.F")
+        val validationError = state.validateForm()!!
+        assertTrue(validationError.contains("not supported for PostgreSQL"))
+        assertTrue(validationError.contains("ApplicationName"))
     }
 
     @Test

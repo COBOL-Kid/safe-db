@@ -43,4 +43,17 @@ class ConnectionPresetsTest {
             transportPresetForLocation(DatabaseLocation.Organization).mode,
         )
     }
+
+    @Test
+    fun formatHostPortBracketsBareIpv6AndAvoidsDoubleBracketing() {
+        assertEquals("localhost:5432", formatHostPort("localhost", 5432))
+        assertEquals("127.0.0.1:3306", formatHostPort("127.0.0.1", 3306))
+        assertEquals("db.example.com:1433", formatHostPort("  db.example.com  ", 1433))
+        assertEquals("[::1]:5432", formatHostPort("::1", 5432))
+        assertEquals("[::1]:5432", formatHostPort("[::1]", 5432))
+        assertEquals("[::1]:5432", formatHostPort("  ::1  ", 5432))
+        assertEquals("[2001:db8::1]:1521", formatHostPort("2001:db8::1", 1521))
+        assertEquals("[2001:db8::1]:1521", formatHostPort("[2001:db8::1]", 1521))
+        assertEquals("[::ffff:192.0.2.1]:50000", formatHostPort("::ffff:192.0.2.1", 50000))
+    }
 }

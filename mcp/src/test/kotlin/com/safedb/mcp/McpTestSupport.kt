@@ -92,6 +92,7 @@ internal open class RecordingSafeDbService : FakeSafeDbServiceSupport() {
     var testResult: String = "ok"
     var testError: String? = null
     var tested: Pair<ConnectionDef, String?>? = null
+    var createError: Exception? = null
     var schemaError: Exception? = null
     val runQueryRequests = mutableListOf<QueryRunRequest>()
     var runQueryWithSchemaCalls = 0
@@ -115,6 +116,7 @@ internal open class RecordingSafeDbService : FakeSafeDbServiceSupport() {
     }
 
     override suspend fun createConnection(def: ConnectionDef, password: String): ConnectionDef {
+        createError?.let { throw it }
         require(connections.none { it.id == def.id }) { "Connection already exists" }
         connections += def
         passwords[def.id] = password
@@ -444,9 +446,12 @@ internal fun sampleMcpSchema(): Schema =
 internal class BufferCliIo(
     private val lines: ArrayDeque<String> = ArrayDeque(),
     private val passwords: ArrayDeque<String> = ArrayDeque(),
+    override val supportsColor: Boolean = false,
 ) : CliIo {
     val stdout = StringBuilder()
     val stderr = StringBuilder()
+    val prompts = mutableListOf<String>()
+    val passwordPrompts = mutableListOf<String>()
 
     override fun print(line: String) {
         stdout.appendLine(line)
@@ -456,9 +461,114 @@ internal class BufferCliIo(
         stderr.appendLine(line)
     }
 
-    override fun readLine(prompt: String): String? = lines.removeFirstOrNull()
+    override fun readLine(prompt: String): String? {
+        prompts += prompt
+        return lines.removeFirstOrNull()
+    }
 
-    override fun readPassword(prompt: String): String? = passwords.removeFirstOrNull()
+    override fun readPassword(prompt: String): String? {
+        passwordPrompts += prompt
+        return passwords.removeFirstOrNull()
+    }
+}
+
+internal class ScriptedCliIo(
+    override val supportsColor: Boolean = false,
+    block: Script.() -> Unit,
+) : CliIo {
+    sealed interface Step {
+        val expectedPromptSubstring: String
+
+        data class Line(
+            override val expectedPromptSubstring: String,
+            val reply: String?,
+        ) : Step
+
+        data class Secret(
+            override val expectedPromptSubstring: String,
+            val reply: String?,
+        ) : Step
+    }
+
+    class Script {
+        internal val steps = ArrayDeque<Step>()
+
+        infix fun String.answers(reply: String) {
+            steps += Step.Line(this, reply)
+        }
+
+        fun eofAt(promptSubstring: String) {
+            steps += Step.Line(promptSubstring, null)
+        }
+
+        fun secret(promptSubstring: String, reply: String) {
+            steps += Step.Secret(promptSubstring, reply)
+        }
+
+        fun secretEofAt(promptSubstring: String) {
+            steps += Step.Secret(promptSubstring, null)
+        }
+    }
+
+    private val steps: ArrayDeque<Step> = Script().apply(block).steps
+    val stdout = StringBuilder()
+    val stderr = StringBuilder()
+    val prompts = mutableListOf<String>()
+    val passwordPrompts = mutableListOf<String>()
+
+    override fun print(line: String) {
+        stdout.appendLine(line)
+    }
+
+    override fun printErr(line: String) {
+        stderr.appendLine(line)
+    }
+
+    override fun readLine(prompt: String): String? {
+        prompts += prompt
+        val step =
+            steps.removeFirstOrNull()
+                ?: throw AssertionError(
+                    "Unexpected readLine('$prompt') with no scripted steps left",
+                )
+        if (step !is Step.Line) {
+            throw AssertionError(
+                "Expected readPassword('${step.expectedPromptSubstring}'), got readLine('$prompt')",
+            )
+        }
+        if (!prompt.contains(step.expectedPromptSubstring)) {
+            throw AssertionError(
+                "Expected readLine prompt containing '${step.expectedPromptSubstring}', got '$prompt'",
+            )
+        }
+        return step.reply
+    }
+
+    override fun readPassword(prompt: String): String? {
+        passwordPrompts += prompt
+        val step =
+            steps.removeFirstOrNull()
+                ?: throw AssertionError(
+                    "Unexpected readPassword('$prompt') with no scripted steps left",
+                )
+        if (step !is Step.Secret) {
+            throw AssertionError(
+                "Expected readLine('${step.expectedPromptSubstring}'), got readPassword('$prompt')",
+            )
+        }
+        if (!prompt.contains(step.expectedPromptSubstring)) {
+            throw AssertionError(
+                "Expected readPassword prompt containing '${step.expectedPromptSubstring}', got '$prompt'",
+            )
+        }
+        return step.reply
+    }
+
+    fun assertExhausted() {
+        if (steps.isNotEmpty()) {
+            throw AssertionError("Unconsumed scripted CLI steps: $steps")
+        }
+    }
 }
 
 internal fun writeOwnerOnlyPasswordFile(directory: Path, contents: String): Path {

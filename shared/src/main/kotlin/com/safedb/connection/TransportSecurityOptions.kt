@@ -1,9 +1,9 @@
-package com.safedb.ui
+package com.safedb.connection
 
 import com.safedb.model.Dialect
 import com.safedb.model.TransportSecurityMode
 
-internal data class TransportSecurityOption(
+data class TransportSecurityOption(
     val value: TransportSecurityMode,
     val label: String,
     val description: String,
@@ -59,7 +59,7 @@ private val DB2_VERIFY_IDENTITY =
             "Encrypts traffic with sslConnection, validates the certificate chain, and checks the database hostname (JCC BASIC) using the JVM truststore.",
     )
 
-internal fun transportOptionsFor(dialect: Dialect): List<TransportSecurityOption> =
+fun transportOptionsFor(dialect: Dialect): List<TransportSecurityOption> =
     when (dialect) {
         Dialect.Postgres,
         Dialect.MySql -> listOf(VERIFY_IDENTITY, VERIFY_CA, ENCRYPT_ONLY, DISABLED)
@@ -68,10 +68,7 @@ internal fun transportOptionsFor(dialect: Dialect): List<TransportSecurityOption
         Dialect.Oracle -> listOf(ORACLE_VERIFY_IDENTITY, ORACLE_VERIFY_CA, ORACLE_DISABLED)
     }
 
-internal fun displayedTransportMode(
-    dialect: Dialect,
-    mode: TransportSecurityMode,
-): TransportSecurityMode =
+fun displayedTransportMode(dialect: Dialect, mode: TransportSecurityMode): TransportSecurityMode =
     when (dialect) {
         Dialect.Mssql if mode == TransportSecurityMode.VerifyCa ->
             TransportSecurityMode.VerifyIdentity
@@ -83,20 +80,37 @@ internal fun displayedTransportMode(
         else -> mode
     }
 
-internal fun normalizedTransportMode(
+fun normalizedTransportMode(dialect: Dialect, mode: TransportSecurityMode): TransportSecurityMode =
+    displayedTransportMode(dialect, mode)
+
+fun transportCompatibilityWarning(
     dialect: Dialect,
     mode: TransportSecurityMode,
-): TransportSecurityMode = displayedTransportMode(dialect, mode)
-
-internal fun transportCompatibilityWarning(dialect: Dialect, mode: TransportSecurityMode): String? =
+    surface: ConnectionUiSurface = ConnectionUiSurface.Desktop,
+): String? =
     when (dialect) {
         Dialect.Mssql if mode == TransportSecurityMode.VerifyCa ->
-            "SQL Server validates the certificate hostname in this mode; it is shown as certificate and hostname verification."
+            when (surface) {
+                ConnectionUiSurface.Desktop ->
+                    "SQL Server validates the certificate hostname in this mode; it is shown as certificate and hostname verification."
+                ConnectionUiSurface.McpCli ->
+                    "SQL Server validates the certificate hostname in this mode; normalizing to verify-identity (SSL with hostname verification)."
+            }
         Dialect.Oracle if mode == TransportSecurityMode.EncryptOnly ->
-            "Oracle wallet-based TCPS validates certificate trust; this legacy mode is shown as certificate-only verification."
+            when (surface) {
+                ConnectionUiSurface.Desktop ->
+                    "Oracle wallet-based TCPS validates certificate trust; this legacy mode is shown as certificate-only verification."
+                ConnectionUiSurface.McpCli ->
+                    "Oracle wallet-based TCPS validates certificate trust; normalizing to verify-ca (TCPS certificate verification only)."
+            }
         Dialect.Db2 if
             (mode == TransportSecurityMode.VerifyCa || mode == TransportSecurityMode.EncryptOnly)
          ->
-            "Db2 SSL is either on with hostname verification or off; this mode is shown as SSL with hostname verification."
+            when (surface) {
+                ConnectionUiSurface.Desktop ->
+                    "Db2 SSL is either on with hostname verification or off; this mode is shown as SSL with hostname verification."
+                ConnectionUiSurface.McpCli ->
+                    "Db2 SSL is either on with hostname verification or off; normalizing to verify-identity (SSL with hostname verification)."
+            }
         else -> null
     }

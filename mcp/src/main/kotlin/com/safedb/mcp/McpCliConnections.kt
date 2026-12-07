@@ -1,24 +1,21 @@
 package com.safedb.mcp
 
-import com.safedb.connection.DIALECTS
-import com.safedb.connection.inferLocation
-import com.safedb.connection.transportPresetForLocation
 import com.safedb.model.ConnectionDef
-import com.safedb.model.Dialect
-import com.safedb.model.TransportSecurity
-import com.safedb.model.TransportSecurityMode
 import com.safedb.secrets.ENV_BACKEND
 import com.safedb.secrets.PasswordFile
 import com.safedb.secrets.RequestedBackend
 import com.safedb.secrets.SecretsManager
 import com.safedb.service.SafeDbService
-import java.util.UUID
 import kotlinx.coroutines.CancellationException
+
+private val CONNECTIONS_SUBCOMMANDS = setOf("list", "delete", "test")
 
 internal fun parseConnectionsCommand(args: Array<String>): McpCommand {
     if (args.size < 2) throw McpCliUsageException()
+    if (isHelpFlag(args[1])) return McpCommand.Help
+    if (args[1] == "add") return parseAddCommand(args.drop(2))
+    if (args[1] in CONNECTIONS_SUBCOMMANDS && hasHelpFlag(args, 2)) return McpCommand.Help
     return when (args[1]) {
-        "add" -> McpCommand.ConnectionsAdd(parseAddFlags(args.drop(2)))
         "list" -> {
             if (args.size != 2) throw McpCliUsageException()
             McpCommand.ConnectionsList
@@ -32,7 +29,7 @@ internal fun parseConnectionsCommand(args: Array<String>): McpCommand {
     }
 }
 
-private val CONNECTION_ADD_KNOWN_FLAGS =
+private val CONNECTION_ADD_VALUE_FLAGS =
     setOf(
         "--name",
         "--dialect",
@@ -43,11 +40,41 @@ private val CONNECTION_ADD_KNOWN_FLAGS =
         "--password-file",
         "--transport",
         "--oracle-wallet",
-        "--password",
-        "-p",
     )
 
-internal fun parseAddFlags(args: List<String>): ConnectionAddFlags {
+private val PASSWORD_FLAGS = setOf("--password", "-p")
+
+private val CONNECTION_ADD_KNOWN_FLAGS = CONNECTION_ADD_VALUE_FLAGS + PASSWORD_FLAGS
+
+private const val PASSWORD_FLAG_ERROR =
+    "Passwords cannot be passed on the command line; use --password-file or a prompt"
+
+private fun isPasswordFlag(arg: String): Boolean = arg.substringBefore('=') in PASSWORD_FLAGS
+
+internal fun parseAddCommand(args: List<String>): McpCommand {
+    var sawHelp = false
+    var index = 0
+    while (index < args.size) {
+        val arg = args[index]
+        if (isHelpFlag(arg)) {
+            sawHelp = true
+            index += 1
+        } else if (isPasswordFlag(arg)) {
+            throw McpCliUsageException(PASSWORD_FLAG_ERROR)
+        } else {
+            index +=
+                flagTokenStep(
+                    args,
+                    index,
+                    valueFlags = CONNECTION_ADD_VALUE_FLAGS,
+                    knownFlags = CONNECTION_ADD_KNOWN_FLAGS,
+                )
+        }
+    }
+    return if (sawHelp) McpCommand.Help else McpCommand.ConnectionsAdd(parseAddFlags(args))
+}
+
+private fun parseAddFlags(args: List<String>): ConnectionAddFlags {
     var name: String? = null
     var dialect: String? = null
     var host: String? = null
@@ -59,18 +86,7 @@ internal fun parseAddFlags(args: List<String>): ConnectionAddFlags {
     var oracleWallet: String? = null
     var index = 0
     while (index < args.size) {
-        val arg = args[index]
-        if (
-            arg == "--password" ||
-                arg.startsWith("--password=") ||
-                arg == "-p" ||
-                arg.startsWith("-p=")
-        ) {
-            throw McpCliUsageException(
-                "Passwords cannot be passed on the command line; use --password-file or a prompt",
-            )
-        }
-        val (nameAndValue, consumed) = splitFlag(args, index, CONNECTION_ADD_KNOWN_FLAGS)
+        val (nameAndValue, consumed) = splitFlag(args, index, CONNECTION_ADD_VALUE_FLAGS)
         val (flag, value) = nameAndValue
         when (flag) {
             "--name" -> name = value
@@ -85,7 +101,6 @@ internal fun parseAddFlags(args: List<String>): ConnectionAddFlags {
             "--password-file" -> passwordFile = value
             "--transport" -> transport = value
             "--oracle-wallet" -> oracleWallet = value
-            else -> throw McpCliUsageException()
         }
         index += consumed
     }
@@ -166,7 +181,7 @@ internal suspend fun testConnections(id: String?, service: SafeDbService, io: Cl
             throw error
         } catch (error: Exception) {
             failed = true
-            io.printErr("FAIL ${def.id}  ${def.name}: ${error.message}")
+            io.printErr("FAIL ${def.id}  ${def.name}: ${error.cliErrorMessage()}")
         }
     }
     return if (failed) 1 else 0
@@ -182,6 +197,7 @@ internal suspend fun addConnection(
     io: CliIo,
     tty: Boolean,
     envBackend: String? = System.getenv(ENV_BACKEND),
+    sharesDesktopStore: Boolean = McpDataDirectory.sharesDesktopStore(),
 ): Int {
     if (ephemeralPasswordStoreRequested(envBackend)) {
         throw IllegalStateException(
@@ -191,149 +207,34 @@ internal suspend fun addConnection(
                 "and run setup again.",
         )
     }
-    val dialect = parseDialect(requiredFlag(flags.dialect, "--dialect", "Dialect", tty, io))
-    val host = requiredFlag(flags.host, "--host", "Host", tty, io, defaultValue = "localhost")
-    val defaultPort = DIALECTS.first { it.value == dialect }.defaultPort
-    val port =
-        flags.port
-            ?: promptWithDefault("Port", defaultPort.toString(), tty, io).toIntOrNull()?.takeIf {
-                it in 1..65535
-            }
-            ?: throw McpCliUsageException("Invalid port")
-    val database = requiredFlag(flags.database, "--database", "Database", tty, io)
-    val username = requiredFlag(flags.username, "--username", "Username", tty, io)
-    val name =
-        if (flags.name != null) {
-            flags.name.trim().ifEmpty {
-                throw McpCliUsageException("Invalid --name: cannot be blank")
-            }
-        } else if (tty) {
-            promptWithDefault("Name", database, true, io)
-        } else {
-            database
-        }
-    val transport = resolveTransport(flags.transport, host, tty, io)
-    val wallet =
-        if (dialect == Dialect.Oracle && transport != TransportSecurityMode.Disabled) {
-            requiredFlag(flags.oracleWallet, "--oracle-wallet", "Oracle wallet", tty, io)
-        } else {
-            flags.oracleWallet
-        }
-    val password = resolvePassword(flags.passwordFile, tty, io)
-    val def =
-        ConnectionDef(
-            id = UUID.randomUUID().toString(),
-            name = name,
-            dialect = dialect,
-            host = host,
-            port = port,
-            database = database,
-            username = username,
-            transportSecurity =
-                TransportSecurity(
-                    mode = transport,
-                    oracleWalletLocation = wallet?.trim()?.takeIf { it.isNotEmpty() },
-                ),
-        )
-    def.validate().getOrThrow()
-    val normalizedName = def.name.trim()
-    if (
-        service.listConnections().any { it.name.trim().equals(normalizedName, ignoreCase = true) }
-    ) {
-        throw IllegalArgumentException("A connection named '$normalizedName' already exists")
+    val prefill = resolveAddFlags(flags)
+    val flagPassword = prefill.passwordFile?.let(::readPasswordFromFile)
+    val missing = prefill.missingRequired()
+    if (!tty || missing.isEmpty()) {
+        missing.firstOrNull()?.let { throw McpCliUsageException("Missing ${it.flag}") }
+        val draft = prefill.toNonInteractiveDraft(checkNotNull(flagPassword))
+        val def = draft.toConnectionDef().also { it.validate().getOrThrow() }
+        ensureUniqueConnectionName(def.name, service.listConnections())
+        service.testConnection(def, draft.password)
+        val created = service.createConnection(def, draft.password)
+        printAddedConnection(created, io)
+        return 0
     }
-    service.testConnection(def, password)
-    val created = service.createConnection(def, password)
+    return runInteractiveSetup(
+        prefill = prefill,
+        flagPassword = flagPassword,
+        service = service,
+        io = io,
+        sharesDesktopStore = sharesDesktopStore,
+    )
+}
+
+internal fun printAddedConnection(created: ConnectionDef, io: CliIo) {
     io.print("Added connection ${created.id}")
     io.print("name: ${created.name}")
     io.print("dialect: ${created.dialect}")
     io.print("database: ${created.database}")
-    return 0
 }
 
-private fun resolvePassword(passwordFile: String?, tty: Boolean, io: CliIo): String {
-    if (passwordFile != null) {
-        return PasswordFile.read(passwordFile, "Password file", requireOwnerOnly = true)
-    }
-    if (!tty) {
-        throw McpCliUsageException("Missing --password-file")
-    }
-    return io.readPassword("Password: ") ?: throw IllegalStateException("canceled")
-}
-
-private fun requiredFlag(
-    value: String?,
-    flag: String,
-    prompt: String,
-    tty: Boolean,
-    io: CliIo,
-    defaultValue: String? = null,
-): String {
-    val trimmed = value?.trim()?.takeIf { it.isNotEmpty() }
-    if (trimmed != null) return trimmed
-    if (defaultValue != null && !tty) return defaultValue
-    if (!tty) throw McpCliUsageException("Missing $flag")
-    return promptWithDefault(prompt, defaultValue, true, io)
-}
-
-private fun promptWithDefault(
-    prompt: String,
-    defaultValue: String?,
-    tty: Boolean,
-    io: CliIo,
-): String {
-    if (!tty) return defaultValue ?: throw McpCliUsageException("Missing $prompt")
-    val suffix = if (defaultValue != null) " [$defaultValue]" else ""
-    while (true) {
-        val line =
-            io.readLine("$prompt$suffix: ")?.trim() ?: throw IllegalStateException("canceled")
-        if (line.isNotEmpty()) return line
-        if (defaultValue != null) return defaultValue
-    }
-}
-
-private fun parseDialect(raw: String): Dialect =
-    when (raw.trim().lowercase()) {
-        "postgres" -> Dialect.Postgres
-        "mysql" -> Dialect.MySql
-        "mssql" -> Dialect.Mssql
-        "oracle" -> Dialect.Oracle
-        "db2" -> Dialect.Db2
-        else ->
-            throw McpCliUsageException(
-                "Unknown dialect '$raw'; expected postgres, mysql, mssql, oracle, or db2",
-            )
-    }
-
-private fun resolveTransport(
-    raw: String?,
-    host: String,
-    tty: Boolean,
-    io: CliIo,
-): TransportSecurityMode {
-    if (raw != null) return parseTransport(raw)
-    val recommended = transportPresetForLocation(inferLocation(host)).mode
-    if (!tty) return recommended
-    val entered = promptWithDefault("Transport", transportFlag(recommended), true, io)
-    return parseTransport(entered)
-}
-
-private fun parseTransport(raw: String): TransportSecurityMode =
-    when (raw.trim().lowercase()) {
-        "disabled" -> TransportSecurityMode.Disabled
-        "encrypt-only" -> TransportSecurityMode.EncryptOnly
-        "verify-ca" -> TransportSecurityMode.VerifyCa
-        "verify-identity" -> TransportSecurityMode.VerifyIdentity
-        else ->
-            throw McpCliUsageException(
-                "Unknown transport '$raw'; expected disabled, encrypt-only, verify-ca, or verify-identity",
-            )
-    }
-
-private fun transportFlag(mode: TransportSecurityMode): String =
-    when (mode) {
-        TransportSecurityMode.Disabled -> "disabled"
-        TransportSecurityMode.EncryptOnly -> "encrypt-only"
-        TransportSecurityMode.VerifyCa -> "verify-ca"
-        TransportSecurityMode.VerifyIdentity -> "verify-identity"
-    }
+internal fun readPasswordFromFile(passwordFile: String): String =
+    PasswordFile.read(passwordFile, "Password file", requireOwnerOnly = true)

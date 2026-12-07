@@ -188,6 +188,28 @@ class McpCliSettingsTest {
                 arrayOf("settings", "default-connection", "c1", "--default-schema", "-reporting"),
             ),
         )
+        assertEquals(
+            McpCommand.SettingsDefaultConnection("c1", "-h"),
+            parseMcpArgs(
+                arrayOf("settings", "default-connection", "c1", "--default-schema", "-h"),
+            ),
+        )
+        assertEquals(
+            McpCommand.SettingsDefaultConnection("c1", "--help"),
+            parseMcpArgs(
+                arrayOf("settings", "default-connection", "c1", "--default-schema", "--help"),
+            ),
+        )
+        assertEquals(
+            McpCommand.Help,
+            parseMcpArgs(
+                arrayOf("settings", "default-connection", "c1", "--default-schema", "-h", "--help"),
+            ),
+        )
+        assertEquals(
+            McpCommand.Help,
+            parseMcpArgs(arrayOf("settings", "default-connection", "-h")),
+        )
 
         val service = RecordingSafeDbService()
         service.connections += sampleMcpConnection()
@@ -404,5 +426,19 @@ class McpCliSettingsTest {
                     }
                 assertEquals("Invalid --default-schema: cannot be blank", error.message)
             }
+
+        val unknownOption =
+            assertFailsWith<McpCliUsageException> {
+                parseMcpArgs(arrayOf("settings", "default-connection", "c1", "--unknown"))
+            }
+        assertEquals("Unknown option: --unknown", unknownOption.message)
+        assertEquals(McpCommand.Help, parseMcpArgs(arrayOf("settings", "--help")))
+        assertEquals(
+            McpCommand.Help,
+            parseMcpArgs(arrayOf("settings", "default-connection", "c1", "--help")),
+        )
+        assertFailsWith<McpCliUsageException> {
+            parseMcpArgs(arrayOf("settings", "unknown", "--help"))
+        }
     }
 }

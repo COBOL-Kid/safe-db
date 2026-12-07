@@ -3,13 +3,14 @@ package com.safedb.mcp
 import com.safedb.explore.ExploreRecipe
 import com.safedb.model.ConnectionDef
 import com.safedb.model.QueryRiskGate
+import com.safedb.secrets.ENV_BACKEND
 import com.safedb.secrets.PasswordFileException
 import com.safedb.service.SafeDbService
 import kotlinx.coroutines.CancellationException
 
 internal const val MCP_USAGE =
     """Usage: safe-db-mcp
-       safe-db-mcp setup
+       safe-db-mcp setup [options]
        safe-db-mcp connections add [options]
        safe-db-mcp connections list
        safe-db-mcp connections delete <id>
@@ -28,19 +29,28 @@ internal const val MCP_USAGE =
 Add a connection interactively or with flags. Passwords are never flags; use a prompt
 or --password-file /absolute/path.
 
-Example:
+Examples:
+  safe-db-mcp setup
   safe-db-mcp setup --dialect mysql --database app --username readonly --password-file /absolute/path
 
 Options:
   --name NAME
-  --dialect postgres|mysql|mssql|oracle|db2
+  --dialect postgres|mysql|mssql|oracle|db2 (aliases: pg, sqlserver, ...)
   --host HOST
   --port PORT
   --database NAME
   --username NAME
   --password-file /absolute/path
-  --transport disabled|encrypt-only|verify-ca|verify-identity
+  --transport disabled|encrypt-only|verify-ca|verify-identity (aliases: off, require, verify-full, ...)
   --oracle-wallet /absolute/path"""
+
+internal const val EXIT_CANCELED = 130
+
+private const val SETUP_CANCELED_MESSAGE = "Setup canceled; nothing was saved."
+
+internal class SetupCanceledException : RuntimeException(SETUP_CANCELED_MESSAGE) {
+    override val message: String = SETUP_CANCELED_MESSAGE
+}
 
 internal class McpCliUsageException(message: String = MCP_USAGE) : Exception(message)
 
@@ -94,6 +104,9 @@ internal data class ConnectionAddFlags(
 )
 
 internal interface CliIo {
+    val supportsColor: Boolean
+        get() = false
+
     fun print(line: String)
 
     fun printErr(line: String)
@@ -104,32 +117,90 @@ internal interface CliIo {
 }
 
 internal object SystemCliIo : CliIo {
+    fun isTerminal(): Boolean = System.console()?.isTerminal == true
+
+    override val supportsColor: Boolean
+        get() = detectAnsiSupport(tty = isTerminal())
+
     override fun print(line: String) = println(line)
 
     override fun printErr(line: String) = System.err.println(line)
 
     override fun readLine(prompt: String): String? {
-        print(prompt)
+        val console = System.console()
+        if (console != null) {
+            return console.readLine("%s", prompt)
+        }
+        kotlin.io.print(prompt)
+        System.out.flush()
         return readlnOrNull()
     }
 
     override fun readPassword(prompt: String): String? {
         val console = System.console()
         if (console != null) {
-            return console.readPassword(prompt)?.concatToString()
+            val chars = console.readPassword("%s", prompt) ?: return null
+            return try {
+                chars.concatToString()
+            } finally {
+                chars.fill('\u0000')
+            }
         }
-        print(prompt)
+        kotlin.io.print(prompt)
+        System.out.flush()
         return readlnOrNull()
     }
 }
 
+private val HELP_FLAGS = setOf("--help", "-h")
+
+internal fun isHelpFlag(arg: String): Boolean = arg in HELP_FLAGS
+
+internal fun hasHelpFlag(args: Array<String>, fromIndex: Int = 1): Boolean =
+    (fromIndex until args.size).any { isHelpFlag(args[it]) }
+
+internal fun flagTokenStep(
+    args: List<String>,
+    index: Int,
+    valueFlags: Set<String>,
+    knownFlags: Set<String>,
+): Int {
+    val arg = args[index]
+    return if (
+        arg in valueFlags &&
+            index + 1 < args.size &&
+            args[index + 1].isNotEmpty() &&
+            args[index + 1].substringBefore('=') !in knownFlags
+    ) {
+        2
+    } else {
+        1
+    }
+}
+
+internal fun hasFlagPositionHelp(
+    args: Array<String>,
+    fromIndex: Int,
+    valueFlags: Set<String>,
+    knownFlags: Set<String>,
+): Boolean {
+    val list = args.asList()
+    var index = fromIndex
+    while (index < list.size) {
+        if (isHelpFlag(list[index])) return true
+        index += flagTokenStep(list, index, valueFlags, knownFlags)
+    }
+    return false
+}
+
+internal fun Throwable.cliErrorMessage(): String =
+    message?.takeIf { it.isNotBlank() } ?: javaClass.name
+
 internal fun parseMcpArgs(args: Array<String>): McpCommand {
     if (args.isEmpty()) return McpCommand.Stdio
-    if (args.size == 1 && (args[0] == "--help" || args[0] == "-h" || args[0] == "help")) {
-        return McpCommand.Help
-    }
+    if (args[0] == "help" || isHelpFlag(args[0])) return McpCommand.Help
     return when (args[0]) {
-        "setup" -> McpCommand.ConnectionsAdd(parseAddFlags(args.drop(1)))
+        "setup" -> parseAddCommand(args.drop(1))
         "connections" -> parseConnectionsCommand(args)
         "settings" -> parseSettingsCommand(args)
         "recipes" -> parseRecipesCommand(args)
@@ -142,6 +213,7 @@ internal suspend fun executeMcpCommand(
     service: SafeDbService,
     io: CliIo,
     tty: Boolean,
+    envBackend: String? = System.getenv(ENV_BACKEND),
 ): Int =
     try {
         when (command) {
@@ -149,7 +221,8 @@ internal suspend fun executeMcpCommand(
             McpCommand.Help -> error("stdio and help are handled before executeMcpCommand")
             McpCommand.ConnectionsList -> listConnections(service, io)
             is McpCommand.ConnectionsDelete -> deleteConnection(command.id, service, io)
-            is McpCommand.ConnectionsAdd -> addConnection(command.flags, service, io, tty)
+            is McpCommand.ConnectionsAdd ->
+                addConnection(command.flags, service, io, tty, envBackend = envBackend)
             is McpCommand.ConnectionsTest -> testConnections(command.id, service, io)
             McpCommand.SettingsShow -> showSettings(service, io)
             is McpCommand.SettingsRiskGate -> setRiskGate(command.gate, service, io)
@@ -165,6 +238,9 @@ internal suspend fun executeMcpCommand(
         }
     } catch (error: CancellationException) {
         throw error
+    } catch (error: SetupCanceledException) {
+        io.printErr(error.message)
+        EXIT_CANCELED
     } catch (error: McpCliUsageException) {
         io.printErr("safe-db-mcp: ${error.message}")
         2
@@ -172,7 +248,7 @@ internal suspend fun executeMcpCommand(
         io.printErr("safe-db-mcp: ${error.message}")
         2
     } catch (error: Exception) {
-        io.printErr("safe-db-mcp: ${error.message}")
+        io.printErr("safe-db-mcp: ${error.cliErrorMessage()}")
         1
     }
 
@@ -183,8 +259,16 @@ internal fun splitFlag(
 ): Pair<Pair<String, String>, Int> {
     val arg = args[index]
     val equals = arg.indexOf('=')
+    val flag = if (equals > 0) arg.substring(0, equals) else arg
+    if (equals > 0 && flag in HELP_FLAGS) {
+        throw McpCliUsageException("Option $flag does not take a value")
+    }
+    if (knownFlags.isNotEmpty() && flag !in knownFlags) {
+        throw McpCliUsageException(
+            if (flag.startsWith("-")) "Unknown option: $flag" else MCP_USAGE,
+        )
+    }
     if (equals > 0) {
-        val flag = arg.substring(0, equals)
         val value = arg.substring(equals + 1)
         if (value.isEmpty()) throw McpCliUsageException("Missing value for $flag")
         return (flag to value) to 1

@@ -10,6 +10,7 @@ import java.net.ConnectException
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
 import java.security.KeyStoreException
+import java.security.cert.CertPathBuilderException
 import java.security.cert.CertPathValidatorException
 import java.security.cert.CertificateException
 import java.sql.SQLException
@@ -315,6 +316,242 @@ class ConnectionErrorsTest {
         assertTrue(isTimeoutOrConnectionFailure(dump))
         assertEquals("Query failed", conciseErrorMessage("   \n  "))
         assertFalse(isTimeoutOrConnectionFailure("permission denied for table"))
+    }
+
+    @Test
+    fun classifyConnectionFailureAndIpv6FormattingPreserveKindAndBrackets() {
+        val ipv6Def = sampleConnection(host = "::1", port = 5432)
+        val authErr = SQLException("FATAL: password authentication failed", "28P01", 0)
+        assertEquals(
+            ConnectionFailureKind.Authentication,
+            classifyConnectionFailure(authErr, ipv6Def),
+        )
+
+        val tlsErr = SSLHandshakeException("bad certificate")
+        assertEquals(
+            ConnectionFailureKind.TlsHandshake,
+            classifyConnectionFailure(tlsErr, ipv6Def),
+        )
+        assertEquals(
+            "Could not connect to [::1]:5432 (TLS handshake failed; check the transport setting)",
+            formatConnectionFailure(tlsErr, ipv6Def),
+        )
+
+        val unreachableErr = ConnectException("Connection refused")
+        assertEquals(
+            ConnectionFailureKind.Unreachable,
+            classifyConnectionFailure(unreachableErr, ipv6Def),
+        )
+        assertEquals(
+            "Could not connect to [::1]:5432",
+            formatConnectionFailure(unreachableErr, ipv6Def),
+        )
+        assertEquals(
+            "Could not connect to [::1]:5432",
+            formatConnectionFailure(unreachableErr, sampleConnection(host = "[::1]", port = 5432)),
+        )
+
+        val typed =
+            ConnectionFailedException("boom", unreachableErr, ConnectionFailureKind.Unreachable)
+        assertEquals(ConnectionFailureKind.Unreachable, typed.kind)
+        assertEquals(null, ConnectionFailedException("boom").kind)
+    }
+
+    @Test
+    fun unknownHostWithErrorCodeHostnameClassifiesAsUnreachableAndCertPathBuilderAsTls() {
+        for (dialect in Dialect.entries) {
+            val def = sampleConnection(dialect = dialect, host = "ora-01017.internal")
+            assertEquals(
+                ConnectionFailureKind.Unreachable,
+                classifyConnectionFailure(UnknownHostException("ora-01017.internal"), def),
+                "$dialect direct ora-01017",
+            )
+            assertEquals(
+                ConnectionFailureKind.Unreachable,
+                classifyConnectionFailure(UnknownHostException("ora-28759.internal"), def),
+                "$dialect direct ora-28759",
+            )
+            assertEquals(
+                ConnectionFailureKind.Unreachable,
+                classifyConnectionFailure(
+                    HikariPool.PoolInitializationException(
+                        UnknownHostException("ora-01017.internal"),
+                    ),
+                    def,
+                ),
+                "$dialect hikari-wrapped UnknownHostException",
+            )
+            assertEquals(
+                ConnectionFailureKind.Unreachable,
+                classifyConnectionFailure(
+                    HikariPool.PoolInitializationException(
+                        SQLException(
+                            "The connection attempt failed.",
+                            "08001",
+                            UnknownHostException("ora-01017.internal"),
+                        ),
+                    ),
+                    def,
+                ),
+                "$dialect sql-wrapped UnknownHostException",
+            )
+        }
+
+        val builderError =
+            SQLException(
+                "Wrapped builder error",
+                "HY000",
+                CertPathBuilderException("unable to find valid certification path"),
+            )
+        assertEquals(
+            ConnectionFailureKind.TlsHandshake,
+            classifyConnectionFailure(builderError, sampleConnection()),
+        )
+    }
+
+    @Test
+    fun sqlWrappedUnknownHostAndDriverHostEchoClassifyAsUnreachableWithoutSwallowingRealErrors() {
+        // Realistic JDBC drivers echoing error-code hostnames while wrapping UnknownHostException.
+        assertEquals(
+            ConnectionFailureKind.Unreachable,
+            classifyConnectionFailure(
+                SQLException(
+                    "The TCP/IP connection to the host ora-01017.internal, port 1433 has failed.",
+                    "08S01",
+                    0,
+                    UnknownHostException("ora-01017.internal"),
+                ),
+                sampleConnection(dialect = Dialect.Mssql, host = "ora-01017.internal", port = 1433),
+            ),
+        )
+        assertEquals(
+            ConnectionFailureKind.Unreachable,
+            classifyConnectionFailure(
+                SQLException(
+                    "Error opening socket to server ora-28759.internal on port 50000",
+                    "08001",
+                    -4499,
+                    UnknownHostException("ora-28759.internal"),
+                ),
+                sampleConnection(dialect = Dialect.Db2, host = "ora-28759.internal", port = 50000),
+            ),
+        )
+        assertEquals(
+            ConnectionFailureKind.Unreachable,
+            classifyConnectionFailure(
+                SQLException(
+                    "Cannot connect to require_secure_transport.internal",
+                    "08S01",
+                    0,
+                    UnknownHostException("require_secure_transport.internal"),
+                ),
+                sampleConnection(
+                    dialect = Dialect.MySql,
+                    host = "require_secure_transport.internal",
+                    port = 3306,
+                ),
+            ),
+        )
+        assertEquals(
+            ConnectionFailureKind.Unreachable,
+            classifyConnectionFailure(
+                SQLException(
+                    "ORA-17868: Unknown host specified.: ora-01017.invalid",
+                    "08006",
+                    17868,
+                    UnknownHostException("ora-01017.invalid"),
+                ),
+                sampleConnection(dialect = Dialect.Oracle, host = "ora-01017.invalid", port = 1521),
+            ),
+        )
+
+        // Real Db2 JCC embeds def.host in SQLException.message without an UnknownHostException
+        // cause; def.host masking still classifies it as Unreachable.
+        assertEquals(
+            ConnectionFailureKind.Unreachable,
+            classifyConnectionFailure(
+                SQLException(
+                    """[jcc][t4] Required property "ora-01017.invalid" is unknown host. ERRORCODE=-4222, SQLSTATE=08001""",
+                    "08001",
+                    -4222,
+                ),
+                sampleConnection(dialect = Dialect.Db2, host = "ora-01017.invalid", port = 50000),
+            ),
+        )
+        assertEquals(
+            ConnectionFailureKind.Unreachable,
+            classifyConnectionFailure(
+                SQLException(
+                    """[jcc][t4] Required property "ora-28759.invalid" is unknown host. ERRORCODE=-4222, SQLSTATE=08001""",
+                    "08001",
+                    -4222,
+                ),
+                sampleConnection(dialect = Dialect.Db2, host = "ora-28759.invalid", port = 50000),
+            ),
+        )
+        assertEquals(
+            ConnectionFailureKind.Unreachable,
+            classifyConnectionFailure(
+                SQLException(
+                    """[jcc][t4] Required property "ora-01017" is unknown host. ERRORCODE=-4222, SQLSTATE=08001""",
+                    "08001",
+                    -4222,
+                ),
+                sampleConnection(dialect = Dialect.Db2, host = "ora-01017", port = 50000),
+            ),
+        )
+
+        // Real auth/TLS errors remain strictly classified even when a cause chain also carries
+        // UnknownHostException or a short single-label host like "ssl" / blank host.
+        assertEquals(
+            ConnectionFailureKind.Authentication,
+            classifyConnectionFailure(
+                SQLException("auth failure", "28000", 0, UnknownHostException("db.internal")),
+                sampleConnection(host = "db.internal"),
+            ),
+        )
+        assertEquals(
+            ConnectionFailureKind.Authentication,
+            classifyConnectionFailure(
+                SQLException("auth code", "72000", 1017, UnknownHostException("db.internal")),
+                sampleConnection(dialect = Dialect.Oracle, host = "db.internal"),
+            ),
+        )
+        assertEquals(
+            ConnectionFailureKind.TlsHandshake,
+            classifyConnectionFailure(
+                SQLException("tls required", "HY000", 3159, UnknownHostException("db.internal")),
+                sampleConnection(dialect = Dialect.MySql, host = "db.internal"),
+            ),
+        )
+        assertEquals(
+            ConnectionFailureKind.TlsHandshake,
+            classifyConnectionFailure(
+                SQLException("wallet error", "22023", 28759, UnknownHostException("db.internal")),
+                sampleConnection(dialect = Dialect.Oracle, host = "db.internal"),
+            ),
+        )
+        assertEquals(
+            ConnectionFailureKind.TlsHandshake,
+            classifyConnectionFailure(
+                CertPathBuilderException("unable to find valid path", UnknownHostException("h")),
+                sampleConnection(host = "h"),
+            ),
+        )
+        assertEquals(
+            ConnectionFailureKind.TlsHandshake,
+            classifyConnectionFailure(
+                SQLException("The server does not support SSL.", "08004", 0),
+                sampleConnection(host = "ssl"),
+            ),
+        )
+        assertEquals(
+            ConnectionFailureKind.Authentication,
+            classifyConnectionFailure(
+                SQLException("ORA-01017: invalid username/password", "72000", 0),
+                sampleConnection(dialect = Dialect.Oracle, host = "   "),
+            ),
+        )
     }
 
     private fun sampleConnection(

@@ -238,7 +238,7 @@ sealed class Adapter {
             password: String,
             connectTimeoutMs: Long = CONNECT_TIMEOUT_MS,
         ): Adapter {
-            def.validate().getOrElse { throw IllegalArgumentException(it.message) }
+            def.validate().getOrThrow()
             val config = createDataSourceConfig(def, password, connectTimeoutMs = connectTimeoutMs)
             val outerTimeoutMs =
                 (connectTimeoutMs + CONNECT_OUTER_TIMEOUT_MARGIN_MS).coerceAtLeast(connectTimeoutMs)
@@ -262,13 +262,23 @@ sealed class Adapter {
                     .also { opened.set(null) }
             } catch (error: TimeoutCancellationException) {
                 runCatching { opened.getAndSet(null)?.close() }
-                throw ConnectionFailedException(formatConnectionFailure(error, def), error)
+                val kind = classifyConnectionFailure(error, def)
+                throw ConnectionFailedException(
+                    formatConnectionFailure(error, def, kind),
+                    error,
+                    kind,
+                )
             } catch (error: CancellationException) {
                 runCatching { opened.getAndSet(null)?.close() }
                 throw error
             } catch (error: Exception) {
                 runCatching { opened.getAndSet(null)?.close() }
-                throw ConnectionFailedException(formatConnectionFailure(error, def), error)
+                val kind = classifyConnectionFailure(error, def)
+                throw ConnectionFailedException(
+                    formatConnectionFailure(error, def, kind),
+                    error,
+                    kind,
+                )
             }
         }
 
