@@ -25,6 +25,5 @@ Thumbs.db
 CLAUDE.md
 .cursor/
 .claude/
-.agents/*
-!.agents/environment.json
+.agents/
 .grok/
