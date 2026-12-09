@@ -5,6 +5,10 @@ Stdio MCP server so agents can inspect schema and run SELECT queries through the
 Install with npm. The package bundles a Temurin 25 jlink runtime, so the machine does not need Java:
 
 ```bash
+# Interactive setup wizard (guided prompts or paste a connection string)
+npx -y @safe-db/mcp setup
+
+# Non-interactive setup
 npx -y @safe-db/mcp setup --dialect mysql --database app --username readonly --password-file /absolute/path
 ```
 
@@ -45,7 +49,7 @@ On Windows, Credential Manager is shared with the desktop app and unpackaged des
 
 `SAFEDB_KEYCHAIN_BACKEND` remains a store-selection switch (including `disabled` for in-process tests). It is not how users pass connection details. `setup` / `connections add` refuse to save a connection when it is `disabled`, because passwords would exist only in that process's memory. If `connections test` then fails because that override is set, unset `SAFEDB_KEYCHAIN_BACKEND` so the saved password can be read; do not add the connection again.
 
-`query_risk_gate`, `query_timeout_seconds`, and `blocked_schemas` come from `settings.json` in that same data directory (default gate `Standard`; default query timeout 10 seconds). All three are configurable via `safe-db-mcp settings` (or by editing `settings.json`); on Windows, `query_risk_gate` and `query_timeout_seconds` are also configurable in the desktop Settings screen (`blocked_schemas` has no desktop UI control), and there is still no MCP tool to change them. `blocked_schemas` hides those schemas from the catalog tools and resources, and also makes `run_query`, `run_saved_query`, `assess_query`, and `save_query` reject SQL that names one (`validation`, `Schema 'x' is blocked`). On Windows, unpackaged desktop runs share that `settings.json` file; on macOS and Linux, MCP has its own `settings.json`.
+`query_risk_gate`, `query_timeout_seconds`, `default_connection_id`, `default_schema`, and `blocked_schemas` come from `settings.json` in that same data directory (default gate `Standard`; default query timeout 10 seconds). All of them are configurable via `safe-db-mcp settings` (or by editing `settings.json`); on Windows (unpackaged desktop runs), `query_risk_gate`, `query_timeout_seconds`, `default_connection_id`, and `default_schema` are also configurable in the desktop Settings screen (`blocked_schemas` has no desktop UI control), and there is still no MCP tool to change them. `blocked_schemas` hides those schemas from the catalog tools and resources, and also makes `run_query`, `run_saved_query`, `assess_query`, and `save_query` reject SQL that names one (`validation`, `Schema 'x' is blocked`). On Windows, unpackaged desktop runs share that `settings.json` file; on macOS and Linux, MCP has its own `settings.json`.
 
 ## CLI
 
@@ -60,7 +64,7 @@ safe-db-mcp connections add [options]
 safe-db-mcp connections list
 safe-db-mcp connections delete <id>
 safe-db-mcp connections test [<id>]
-safe-db-mcp settings
+safe-db-mcp settings [show]
 safe-db-mcp settings risk-gate <cautious|standard|flexible|disabled>
 safe-db-mcp settings timeout <seconds>
 safe-db-mcp settings default-connection <id> [--default-schema <schema>]
@@ -81,7 +85,7 @@ safe-db-mcp setup --dialect mysql --database app --username readonly --password-
 
 `setup` and `connections add` are the same command and share one flag-resolution and defaults model:
 
-- **Full wizard on a TTY (no connection target flags `--dialect`, `--host`, `--port`, `--database`, `--username`, `--transport`, `--oracle-wallet`; `--name` and `--password-file` optional):** opens an interactive wizard with numbered dialect and per-dialect TLS transport menus or hidden connection-string paste (preserving only Safe DB's per-dialect allowlist of read-only driver parameters and warning when dropping secret-bearing, Safe DB–managed, or unsupported options), inline field validation, a review/edit step before testing, and an edit/retry loop if the live connection test fails (respecting `NO_COLOR`, `CLICOLOR=0`, `FORCE_COLOR=0`, and `TERM=dumb`).
+- **Full wizard on a TTY (no connection target flags `--dialect`, `--host`, `--port`, `--database`, `--username`, `--transport`, `--oracle-wallet`; `--name` and `--password-file` optional):** opens an interactive wizard with numbered dialect and per-dialect TLS transport menus or hidden connection-string paste (preserving only Safe DB's per-dialect allowlist of read-only driver parameters and warning when dropping secret-bearing, Safe DB–managed, or unsupported options), inline field validation, a review/edit step before testing, and an edit/retry loop if the live connection test fails (respecting `NO_COLOR`, `CLICOLOR=0`, `FORCE_COLOR=0`/`false`, and `TERM=dumb`).
 - **Partial flags on a TTY:** pre-fills provided flags, applies standard defaults for omitted optional fields (`localhost`, dialect default port, `name = database` or a unique variant, host-inferred TLS), prompts only for missing required fields (`--dialect`, `--database`, `--username`, `--oracle-wallet` when Oracle TCPS is active, and password), and always shows the review screen before testing and saving.
 - **Non-interactive (off a TTY, or on a TTY when all required fields plus `--password-file` are supplied):** applies defaults without prompting and exits `2` immediately on missing or invalid flags.
 
@@ -89,11 +93,11 @@ Both `--dialect` and `--transport` accept common aliases (such as `pg`, `postgre
 
 | Flag | Notes |
 | --- | --- |
-| `--name` | Defaults to the database name when omitted; an explicit blank `--name` is rejected |
+| `--name` | Defaults to the database name when omitted (interactive mode suggests a unique variant if already taken); an explicit blank `--name` is rejected |
 | `--dialect` | `postgres`, `mysql`, `mssql`, `oracle`, or `db2` (also accepts aliases such as `pg`, `postgresql`, `sqlserver`, `oracledb`, `ibm db2`) |
 | `--host` | Defaults to `localhost`; an explicit blank `--host` is rejected |
 | `--port` | Dialect default when omitted |
-| `--database` | Required; an explicit blank `--database` is rejected |
+| `--database` | Required (Oracle Easy Connect service name for Oracle); an explicit blank `--database` is rejected |
 | `--username` | Required; an explicit blank `--username` is rejected |
 | `--password-file` | Absolute path; one UTF-8 line; owner-only (`0600`). Setup copies the secret into the credential store. |
 | `--transport` | `disabled`, `encrypt-only`, `verify-ca`, or `verify-identity` (also accepts aliases such as `off`, `require`, `verify-full`). Defaults from host location (`disabled` on local hosts, `verify-identity` remotely) and is normalized per dialect: SQL Server maps `verify-ca` to `verify-identity`, Oracle maps `encrypt-only` to `verify-ca`, and Db2 maps all TLS modes to `verify-identity` (`sslConnection=true` with JCC BASIC hostname checks). |
