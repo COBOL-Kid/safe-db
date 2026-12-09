@@ -1,17 +1,11 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Install JDK 25 (required by jvmToolchain(25)) and Linux headless GUI harness dependencies.
-packages=(openjdk-25-jdk xvfb xdotool imagemagick openbox)
-missing=()
-for pkg in "${packages[@]}"; do
-  if ! dpkg -s "$pkg" >/dev/null 2>&1; then
-    missing+=("$pkg")
-  fi
-done
-if ((${#missing[@]} > 0)); then
-  sudo apt-get update -qq
-  sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "${missing[@]}"
+# Install JDK 25 (required by jvmToolchain(25)). Headless GUI extras (openbox, imagemagick)
+# and Gradle compilation are deferred so cold environment startup stays fast.
+if ! dpkg -s openjdk-25-jdk >/dev/null 2>&1; then
+  sudo apt-get update -qq -o Acquire::Languages=none
+  sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends openjdk-25-jdk
 fi
 
 # Persist JAVA_HOME for non-interactive shells invoked via BASH_ENV.
@@ -96,9 +90,3 @@ gradle.afterProject { Project project ->
     }
 }
 EOF
-
-# Warm Gradle wrapper and compile all source sets so dependencies are cached for the session.
-./gradlew \
-  compileTestKotlin compileRenderKotlin compileIntegrationTestKotlin \
-  :shared:compileTestKotlin :shared:compileIntegrationTestKotlin \
-  :mcp:compileTestKotlin :mcp:compileIntegrationTestKotlin
