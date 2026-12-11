@@ -1,7 +1,7 @@
 {
   "name": "@safe-db/mcp",
   "version": "0.0.0-dev",
-  "description": "Stdio MCP server for safe-db: inspect schema and run a gated SELECT.",
+  "description": "Read-only MCP server for production databases: schema discovery, plan-scored queries, local analysis, and zero exposed credentials.",
   "bin": {
     "safe-db-mcp": "cli.js"
   },
