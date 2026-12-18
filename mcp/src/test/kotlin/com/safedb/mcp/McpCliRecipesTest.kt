@@ -6,6 +6,7 @@ import java.nio.file.Files
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
 import kotlin.test.assertNotEquals
 import kotlin.test.assertTrue
 import kotlinx.coroutines.runBlocking
@@ -146,8 +147,29 @@ class McpCliRecipesTest {
 
             assertEquals(1, executeMcpCommand(command, service, io, tty = false))
             assertTrue(service.listExploreRecipes().isEmpty())
-            assertTrue(io.stderr.toString().startsWith("safe-db-mcp: "))
+            assertTrue(io.stderr.toString().startsWith("safe-db-mcp: Invalid recipe JSON"))
+            assertFalse(io.stderr.toString().contains("JSON input:"))
+            assertFalse(io.stderr.toString().contains("com.safedb."))
             assertEquals("", io.stdout.toString())
+
+            val badEnumFile = directory.resolve("bad-enum.json")
+            Files.writeString(
+                badEnumFile,
+                """{"schemaVersion":1,"id":"x","name":"x","createdAt":"1","updatedAt":"1","defaultMode":"Pivot","pivot":{"schemaVersion":1,"measures":[{"alias":"a","fn":"Nope"}]}}""",
+            )
+            val enumIo = BufferCliIo()
+            assertEquals(
+                1,
+                executeMcpCommand(
+                    McpCommand.RecipesImport(badEnumFile.toString()),
+                    service,
+                    enumIo,
+                    tty = false,
+                ),
+            )
+            assertTrue(enumIo.stderr.toString().contains("Invalid recipe JSON"))
+            assertTrue(enumIo.stderr.toString().contains("$.pivot.measures[0].fn"))
+            assertFalse(enumIo.stderr.toString().contains("com.safedb."))
         }
     }
 

@@ -9,8 +9,10 @@ import java.nio.file.Path
 import java.time.Instant
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.SerializationException
 
 private const val MAX_RECIPE_IMPORT_BYTES = 1024 * 1024
+private val JSON_PATH_PATTERN = Regex("""at path:?\s+(\$[^\s\n]*)""")
 
 private val RECIPES_SUBCOMMANDS = setOf("list", "import", "export")
 
@@ -75,9 +77,20 @@ internal suspend fun importRecipe(path: String, service: SafeDbService, io: CliI
                 throw IllegalArgumentException("Recipe file is not valid UTF-8: $path", error)
             }
         }
-    val recipe = service.importExploreRecipe(json, Instant.now().epochSecond.toString())
+    val recipe =
+        try {
+            service.importExploreRecipe(json, Instant.now().epochSecond.toString())
+        } catch (error: SerializationException) {
+            throw IllegalArgumentException(formatRecipeSerializationError(path, error), error)
+        }
     io.print("Imported ${recipe.id}  ${recipe.name}")
     return 0
+}
+
+private fun formatRecipeSerializationError(path: String, error: SerializationException): String {
+    val jsonPath = error.message?.let { JSON_PATH_PATTERN.find(it)?.groupValues?.get(1) }
+    val location = if (jsonPath != null) " at $jsonPath" else ""
+    return "Invalid recipe JSON in $path$location (check JSON syntax and recipe fields)"
 }
 
 internal suspend fun exportRecipe(id: String, service: SafeDbService, io: CliIo): Int {

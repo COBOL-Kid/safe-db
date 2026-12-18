@@ -19,6 +19,7 @@ internal data class Db2LuwExplainRow(
     val predicateText: String = "",
     val estimatedRows: Long?,
     val totalCost: Double?,
+    val sortUnique: Boolean = false,
 )
 
 private val db2LuwAccessOperators = setOf("TBSCAN", "IXSCAN", "RIDSCN", "FETCH")
@@ -108,6 +109,8 @@ internal fun parseDb2LuwExplain(
         val kind =
             when {
                 row.operatorType.equals("UNIQUE", true) -> PlanOperationKind.Distinct
+                row.operatorType.uppercase().contains("SORT") && row.sortUnique ->
+                    PlanOperationKind.Distinct
                 row.operatorType.uppercase().contains("SORT") -> PlanOperationKind.Sort
                 row.operatorType.uppercase().contains("GRPBY") ||
                     row.operatorType.uppercase().contains("GROUP") ||

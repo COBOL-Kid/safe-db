@@ -28,7 +28,8 @@ internal fun registerSchemaTools(server: Server, service: SafeDbService, cache: 
                 "size_class, and column_count. Uses a cached catalog (5 minute TTL); pass " +
                 "refresh=true to introspect again. Supports optional offset and limit (default " +
                 "$LIST_DEFAULT_LIMIT, max $LIST_MAX_LIMIT). Honor blocked_schemas: blocked and " +
-                "system catalogs are omitted, and Db2 omits EXPLAIN_* and ADVISE_* catalog " +
+                "system catalogs are omitted, and Db2 omits EXPLAIN_*, ADVISE_*, and " +
+                "OBJECT_METRICS catalog " +
                 "tables. Use describe_table for columns (including join_eligible), indexes, " +
                 "foreign keys, and incoming_foreign_keys of one table. Do not expect the full " +
                 "catalog in one payload. The result is an object " +

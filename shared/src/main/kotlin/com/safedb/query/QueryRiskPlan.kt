@@ -44,10 +44,11 @@ fun refineRiskWithPlan(
         }
     }
 
-    val mergedRelations = mergePartitionedRelations(plan.relations, spec)
+    val mergedRelations = mergePartitionedRelations(plan.relations, spec, tablesByAlias)
     val resolvedRelations = ArrayList<ResolvedPlanRelation>(mergedRelations.size)
     for (relation in mergedRelations) {
-        val alias = resolvePlanAlias(relation.alias, relation.schema, relation.table, spec)
+        val alias =
+            resolvePlanAlias(relation.alias, relation.schema, relation.table, spec, tablesByAlias)
         if (alias == null) {
             uncertainties +=
                 RiskUncertainty(
@@ -147,7 +148,7 @@ fun refineRiskWithPlan(
     }
 
     for ((kind, planAliases, estimatedRows) in plan.blockingOperations) {
-        val aliases = resolvePlanAliases(planAliases, spec)
+        val aliases = resolvePlanAliases(planAliases, spec, tablesByAlias)
         if (planAliases.isEmpty() || aliases == null) {
             uncertainties +=
                 RiskUncertainty(
@@ -242,12 +243,12 @@ private const val JOIN_EXPANSION_POINTS_WITH_SIDE_SCAN = 3
 private fun mergePartitionedRelations(
     relations: List<PlanRelationAccess>,
     spec: QuerySpec,
+    tablesByAlias: Map<String, TableInfo?> = emptyMap(),
 ): List<PlanRelationAccess> =
     relations
         .groupBy { relation ->
-            resolvePlanAlias(relation.alias, relation.schema, relation.table, spec)?.let { alias ->
-                alias to relation.method
-            }
+            resolvePlanAlias(relation.alias, relation.schema, relation.table, spec, tablesByAlias)
+                ?.let { alias -> alias to relation.method }
         }
         .flatMap { (key, group) ->
             if (key == null || group.size == 1) {
@@ -271,6 +272,7 @@ private fun resolvePlanAlias(
     schema: String?,
     table: String?,
     spec: QuerySpec,
+    tablesByAlias: Map<String, TableInfo?> = emptyMap(),
 ): String? {
     alias?.let { explicit ->
         spec.tables
@@ -294,15 +296,33 @@ private fun resolvePlanAlias(
     if (stripped != null && stripped != alias) {
         return spec.tables.singleOrNull { it.alias.equals(stripped, ignoreCase = true) }?.alias
     }
+    // Index-only scans (e.g. Db2 LUW IXSCAN without FETCH) report the index name; resolve it when
+    // it uniquely identifies one referenced table in the query.
+    if (table != null && tablesByAlias.isNotEmpty()) {
+        val indexMatches =
+            spec.tables.filter { ref ->
+                (schema == null || ref.schema.equals(schema, ignoreCase = true)) &&
+                    tablesByAlias[ref.alias]?.indexes.orEmpty().any {
+                        it.name.equals(table, ignoreCase = true)
+                    }
+            }
+        indexMatches.singleOrNull()?.let {
+            return it.alias
+        }
+    }
     return null
 }
 
 // Partition children resolve many-to-one onto the parent alias, so the resolved set may be
 // smaller than the plan's; null (an alias that resolves to nothing) marks true ambiguity.
-private fun resolvePlanAliases(aliases: Set<String>, spec: QuerySpec): Set<String>? {
+private fun resolvePlanAliases(
+    aliases: Set<String>,
+    spec: QuerySpec,
+    tablesByAlias: Map<String, TableInfo?> = emptyMap(),
+): Set<String>? {
     val resolved = linkedSetOf<String>()
     for (alias in aliases) {
-        resolved += resolvePlanAlias(alias, null, alias, spec) ?: return null
+        resolved += resolvePlanAlias(alias, null, alias, spec, tablesByAlias) ?: return null
     }
     return resolved
 }
@@ -340,7 +360,7 @@ private fun refineJoins(
     uncertainties: MutableList<RiskUncertainty>,
 ) {
     for ((planAliases, estimatedOutputRows) in joins) {
-        val aliases = resolvePlanAliases(planAliases, spec)
+        val aliases = resolvePlanAliases(planAliases, spec, tablesByAlias)
         if (planAliases.isEmpty() || aliases == null) {
             uncertainties +=
                 RiskUncertainty(

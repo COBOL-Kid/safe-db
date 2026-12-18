@@ -19,6 +19,8 @@ import kotlinx.serialization.EncodeDefault
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.add
+import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 
@@ -50,37 +52,21 @@ internal fun registerExploreTools(server: Server, resultStore: ResultStore) {
                         put("result_id", resultIdProperty())
                         put(
                             "row_dimensions",
-                            arrayProp(
-                                "Row grouping fields. Each item is a column name or an object.",
+                            pivotDimensionArrayProp(
+                                "Row grouping fields. Each item is a receipt column name or a " +
+                                    "dimension object.",
                             ),
                         )
                         put(
                             "column_dimensions",
-                            arrayProp(
-                                "Column grouping fields. Each item is a column name or an object.",
+                            pivotDimensionArrayProp(
+                                "Column grouping fields. Each item is a receipt column name or a " +
+                                    "dimension object.",
                             ),
                         )
-                        put(
-                            "measures",
-                            arrayProp(
-                                "Measure objects with alias and fn (optional when formula is " +
-                                    "set), plus optional source_column, label, formula (using " +
-                                    "[alias] references), and show_as.",
-                            ),
-                        )
-                        put(
-                            "filters",
-                            arrayProp(
-                                "Pivot filter objects. members uses included_keys (not value); " +
-                                    "label/value comparisons use value.",
-                            ),
-                        )
-                        put(
-                            "sort",
-                            objectProp(
-                                "Sort by column or measure_alias with direction asc or desc.",
-                            ),
-                        )
+                        put("measures", pivotMeasuresArrayProp())
+                        put("filters", pivotFiltersArrayProp())
+                        put("sort", pivotSortObjectProp())
                         put("show_row_totals", boolProp("Show a total column. Default true."))
                         put(
                             "show_column_totals",
@@ -497,6 +483,200 @@ internal data class PivotResultReceipt(
     val warnings: List<String>,
     val rows: List<JsonObject>,
 )
+
+private fun pivotDimensionArrayProp(description: String): JsonObject = buildJsonObject {
+    put("type", "array")
+    put("description", description)
+    put(
+        "items",
+        buildJsonObject {
+            put(
+                "anyOf",
+                buildJsonArray {
+                    add(stringProp("Receipt column name (dialect casing)."))
+                    add(
+                        buildJsonObject {
+                            put("type", "object")
+                            put(
+                                "properties",
+                                buildJsonObject {
+                                    put("column", stringProp("Receipt column name."))
+                                    put("label", stringProp("Optional output column label."))
+                                    put(
+                                        "grouping",
+                                        buildJsonObject {
+                                            put(
+                                                "anyOf",
+                                                buildJsonArray {
+                                                    add(
+                                                        stringProp(
+                                                            "exact, year, quarter, month, " +
+                                                                "iso_week, or day.",
+                                                        ),
+                                                    )
+                                                    add(
+                                                        buildJsonObject {
+                                                            put("type", "object")
+                                                            put(
+                                                                "properties",
+                                                                buildJsonObject {
+                                                                    put(
+                                                                        "bin_size",
+                                                                        stringProp(
+                                                                            "Positive numeric bin width.",
+                                                                        ),
+                                                                    )
+                                                                    put(
+                                                                        "bin_start",
+                                                                        stringProp(
+                                                                            "Optional numeric bin origin.",
+                                                                        ),
+                                                                    )
+                                                                },
+                                                            )
+                                                            put(
+                                                                "required",
+                                                                buildJsonArray { add("bin_size") },
+                                                            )
+                                                        },
+                                                    )
+                                                },
+                                            )
+                                        },
+                                    )
+                                    put(
+                                        "sort_mode",
+                                        stringProp(
+                                            "source_order, label_asc, label_desc, value_asc, " +
+                                                "or value_desc.",
+                                        ),
+                                    )
+                                    put(
+                                        "sort_measure_alias",
+                                        stringProp("Measure alias used with value_asc/value_desc."),
+                                    )
+                                    put(
+                                        "show_subtotals",
+                                        boolProp(
+                                            "Show subtotals for this dimension. Default true.",
+                                        ),
+                                    )
+                                },
+                            )
+                            put("required", buildJsonArray { add("column") })
+                        },
+                    )
+                },
+            )
+        },
+    )
+}
+
+private fun pivotMeasuresArrayProp(): JsonObject = buildJsonObject {
+    put("type", "array")
+    put(
+        "description",
+        "Measure objects with alias and fn (optional when formula is set), plus optional " +
+            "source_column, label, formula, and show_as.",
+    )
+    put(
+        "items",
+        buildJsonObject {
+            put("type", "object")
+            put(
+                "properties",
+                buildJsonObject {
+                    put(
+                        "alias",
+                        stringProp("Unique identifier for formulas and sort.measure_alias."),
+                    )
+                    put(
+                        "fn",
+                        stringProp(
+                            "count, count_numbers, count_distinct, sum, avg, min, max, product, " +
+                                "std_dev, std_dev_population, variance, or variance_population. " +
+                                "Optional when formula is set.",
+                        ),
+                    )
+                    put("source_column", stringProp("Receipt column name to aggregate."))
+                    put("label", stringProp("Optional output column label."))
+                    put(
+                        "formula",
+                        stringProp("Formula referencing measure aliases, e.g. '[sum_t] / [cnt]'."),
+                    )
+                    put(
+                        "show_as",
+                        stringProp(
+                            "value, percent_grand_total, percent_row_total, " +
+                                "percent_column_total, percent_parent, difference_from, " +
+                                "percent_difference_from, running_total, percent_running_total, " +
+                                "rank_ascending, or rank_descending.",
+                        ),
+                    )
+                },
+            )
+            put("required", buildJsonArray { add("alias") })
+        },
+    )
+}
+
+private fun pivotFiltersArrayProp(): JsonObject = buildJsonObject {
+    put("type", "array")
+    put(
+        "description",
+        "Pivot filter objects. members uses included_keys (not value); label filters " +
+            "(equals, contains, starts_with, ends_with) use value; value filters " +
+            "(gt, gte, lt, lte, between, top, bottom) also require measure_alias.",
+    )
+    put(
+        "items",
+        buildJsonObject {
+            put("type", "object")
+            put(
+                "properties",
+                buildJsonObject {
+                    put("column", stringProp("Receipt column name."))
+                    put(
+                        "op",
+                        stringProp(
+                            "members, equals, contains, starts_with, ends_with, greater_than, " +
+                                "greater_than_or_equal, less_than, less_than_or_equal, between, " +
+                                "top, or bottom.",
+                        ),
+                    )
+                    put(
+                        "included_keys",
+                        arrayProp("Member keys to keep when op is members. Do not send value."),
+                    )
+                    put("measure_alias", stringProp("Measure alias for value filters."))
+                    put("value", stringProp("Comparison value or lower bound for between."))
+                    put("second_value", stringProp("Upper bound when op is between."))
+                    put("count", intProp("Positive item count for top/bottom. Default 10."))
+                },
+            )
+            put(
+                "required",
+                buildJsonArray {
+                    add("column")
+                    add("op")
+                },
+            )
+        },
+    )
+}
+
+private fun pivotSortObjectProp(): JsonObject = buildJsonObject {
+    put("type", "object")
+    put("description", "Sort by column or measure_alias (not both) with direction asc or desc.")
+    put(
+        "properties",
+        buildJsonObject {
+            put("column", stringProp("Receipt column name to sort by."))
+            put("measure_alias", stringProp("Measure alias to sort by."))
+            put("direction", stringProp("asc or desc."))
+        },
+    )
+}
 
 @Serializable
 internal data class FilteredResultRowsPage(

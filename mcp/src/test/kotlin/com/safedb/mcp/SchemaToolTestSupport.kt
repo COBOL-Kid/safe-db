@@ -129,6 +129,12 @@ internal fun db2Service(): RecordingSafeDbService {
                         columns = columns,
                         indexes = emptyList(),
                     ),
+                    TableInfo(
+                        schema = "DB2INST1",
+                        name = "OBJECT_METRICS",
+                        columns = columns,
+                        indexes = emptyList(),
+                    ),
                 ),
         )
     return service

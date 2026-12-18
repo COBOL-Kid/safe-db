@@ -524,6 +524,18 @@ class SchemaToolsTest {
             assertEquals(true, hidden.isError)
             assertEquals("not_found", hidden.json().getValue("error").jsonPrimitive.content)
             assertFalse(hidden.text().contains("EXPLAIN_INSTANCE"))
+
+            val metrics =
+                client.callTool(
+                    "describe_table",
+                    mapOf(
+                        "connection_id" to "c1",
+                        "schema" to "DB2INST1",
+                        "table" to "OBJECT_METRICS",
+                    ),
+                )
+            assertEquals(true, metrics.isError)
+            assertEquals("not_found", metrics.json().getValue("error").jsonPrimitive.content)
         }
     }
 
