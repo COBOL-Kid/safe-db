@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.2.2
+
+Desktop app, MCP server (`safe-db-mcp` / `@safe-db/mcp`), and shared query engine. Version is `1.2.2` in `build.gradle.kts`; the MCP fat JAR is `safe-db-mcp-1.2.2-all.jar`; npm packages are stamped 1.2.2 at assemble time.
+
+- Db2 catalog visibility and `DISTINCT` risk scoring: hid Db2's `OBJECT_METRICS` internal `EXPLAIN` table alongside `EXPLAIN_*` and `ADVISE_*` across MCP catalog tools and the tables resource. Stabilized `DISTINCT` plan refinement and risk scoring on Db2 by resolving index-only scan names to their owning table alias when unambiguous (leaving self-joins unmapped), reading `EXPLAIN_ARGUMENT` (`ARGUMENT_TYPE = 'UNIQUE'`, `ARGUMENT_VALUE = 'TRUE'`) so `SORT` operators implementing `DISTINCT` map to `PlanOperationKind.Distinct`, and adding `RUNSTATS` for `CUSTOMERS` and `ORDERS` in `testdata_db2.sql`.
+- MCP CLI and tool schemas: added `safe-db-mcp --version` / `-v` (rejecting `=value` and extra arguments), reported `Unknown option: <flag>` for unknown dash-prefixed top-level flags, sanitized `recipes import` serialization errors to omit internal `com.safedb.*` class names and raw JSON payloads while preserving the failing JSON path, and published structured nested `inputSchema` definitions (`items` and `properties`) for `pivot_result` (`row_dimensions`, `column_dimensions`, `measures`, `filters`, and `sort`).
+- Documentation and metadata: updated `docs/mcp.md` for `OBJECT_METRICS`, `--version`, `search_catalog`'s `{query, match_count, truncated, matches}` envelope, and `limit` clamping; aligned setup examples and the `@safe-db/mcp` README with the CLI and website ([#141](https://github.com/COBOL-Kid/safe-db/pull/141), [#142](https://github.com/COBOL-Kid/safe-db/pull/142)); added the copyright holder to `LICENSE.txt` ([#143](https://github.com/COBOL-Kid/safe-db/pull/143)).
+
 ## 1.2.1
 
 Desktop app, MCP server (`safe-db-mcp` / `@safe-db/mcp`), and shared query engine. Version is `1.2.1` in `build.gradle.kts`; the MCP fat JAR is `safe-db-mcp-1.2.1-all.jar`; npm packages are stamped 1.2.1 at assemble time.
