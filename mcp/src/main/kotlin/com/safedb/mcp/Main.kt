@@ -28,6 +28,10 @@ fun main(args: Array<String>) {
         println(MCP_USAGE)
         return
     }
+    if (command is McpCommand.Version) {
+        println("safe-db-mcp ${mcpVersion()}")
+        return
+    }
     try {
         when (command) {
             McpCommand.Stdio -> {

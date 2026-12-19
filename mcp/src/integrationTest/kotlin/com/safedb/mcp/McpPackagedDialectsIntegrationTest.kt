@@ -172,10 +172,12 @@ class McpPackagedDialectsIntegrationTest {
 
                 if (connection.dialect == Dialect.Db2) {
                     val hiddenPrefixes = listOf("ADVISE_", "EXPLAIN_")
+                    val hiddenNames = setOf("OBJECT_METRICS")
                     assertTrue(
                         tables.none { table ->
                             val name = table.jsonObject.getValue("name").jsonPrimitive.content
-                            hiddenPrefixes.any { name.startsWith(it, ignoreCase = true) }
+                            hiddenPrefixes.any { name.startsWith(it, ignoreCase = true) } ||
+                                hiddenNames.any { name.equals(it, ignoreCase = true) }
                         },
                         "Db2 internal catalog tables leaked: $listedText",
                     )

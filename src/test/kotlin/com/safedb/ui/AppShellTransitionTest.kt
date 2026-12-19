@@ -135,7 +135,7 @@ class AppShellTransitionTest {
     fun `deleting or editing active connection clears query recipe notice and schema while preserving inactive`() {
         val gate = CompletableDeferred<Unit>()
         val service = ShellTestService().apply { queryGate = gate }
-        val viewModel = AppViewModel(service, Dispatchers.Unconfined)
+        val viewModel = AppViewModel(service, Dispatchers.Unconfined, Dispatchers.Unconfined)
         val appState = AppState()
         val busyRecipe =
             ExploreRecipe(
@@ -211,7 +211,7 @@ class AppShellTransitionTest {
             ShellTestService(
                 initialSettings = Settings(defaultConnectionId = "c1", defaultSchema = "public"),
             )
-        val viewModel = AppViewModel(service, Dispatchers.Unconfined)
+        val viewModel = AppViewModel(service, Dispatchers.Unconfined, Dispatchers.Unconfined)
         val appState = AppState()
         try {
             appState.activateDefaultConnection("c1", "public")
@@ -316,7 +316,7 @@ class AppShellTransitionTest {
             ShellTestService(
                 initialSettings = Settings(defaultConnectionId = "c1", defaultSchema = "public"),
             )
-        val viewModel = AppViewModel(service, Dispatchers.Unconfined)
+        val viewModel = AppViewModel(service, Dispatchers.Unconfined, Dispatchers.Unconfined)
         val appState = AppState()
         try {
             appState.activateDefaultConnection("c1", "public")
@@ -383,7 +383,7 @@ class AppShellTransitionTest {
             ShellTestService(
                 initialSettings = Settings(defaultConnectionId = "c1", defaultSchema = "public"),
             )
-        val viewModel = AppViewModel(service, Dispatchers.Unconfined)
+        val viewModel = AppViewModel(service, Dispatchers.Unconfined, Dispatchers.Unconfined)
         val appState = AppState()
         try {
             appState.setActiveConnection(
@@ -435,7 +435,7 @@ class AppShellTransitionTest {
     @Test
     fun `home and history restore failures preserve active session and show dismissible banner`() {
         val service = ShellTestService()
-        val viewModel = AppViewModel(service, Dispatchers.Unconfined)
+        val viewModel = AppViewModel(service, Dispatchers.Unconfined, Dispatchers.Unconfined)
         val appState = AppState()
         try {
             appState.setActiveConnection(
@@ -523,7 +523,7 @@ class AppShellTransitionTest {
     @Test
     fun `home workbench handles launch actions connection switch confirmation recent runs and shortcuts`() {
         val service = ShellTestService()
-        val viewModel = AppViewModel(service, Dispatchers.Unconfined)
+        val viewModel = AppViewModel(service, Dispatchers.Unconfined, Dispatchers.Unconfined)
         val appState = AppState()
         try {
             appState.setActiveConnection(

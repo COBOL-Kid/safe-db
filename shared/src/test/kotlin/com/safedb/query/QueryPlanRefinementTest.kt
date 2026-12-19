@@ -94,6 +94,53 @@ class QueryPlanRefinementTest {
     }
 
     @Test
+    fun indexOnlyScanResolvesUniqueOwningTableAndLeavesSelfJoinAmbiguous() {
+        val resolved =
+            refineRiskWithPlan(
+                buildAssessment("f", listOf(genericAccessSignal()), emptyList()),
+                NormalizedQueryPlan(
+                    relations =
+                        listOf(
+                            PlanRelationAccess(
+                                schema = "public",
+                                table = "orders_id",
+                                alias = "orders_id",
+                                method = PlanAccessMethod.FullIndexScan,
+                                estimatedRows = 12,
+                            ),
+                        ),
+                ),
+                oneTableSpec(),
+                Schema(listOf(table("orders", TableSizeClass.Unknown))),
+            )
+        assertTrue(resolved.signals.isEmpty())
+
+        val ambiguous =
+            refineRiskWithPlan(
+                buildAssessment("f", listOf(genericAccessSignal()), emptyList()),
+                NormalizedQueryPlan(
+                    relations =
+                        listOf(
+                            PlanRelationAccess(
+                                schema = "public",
+                                table = "orders_id",
+                                alias = "orders_id",
+                                method = PlanAccessMethod.FullIndexScan,
+                                estimatedRows = 12,
+                            ),
+                        ),
+                ),
+                twoTableSpec("orders", "orders"),
+                Schema(listOf(table("orders", TableSizeClass.Unknown))),
+            )
+        assertEquals(
+            listOf(RiskSignalCode.NoKnownCompatibleAccessPath),
+            ambiguous.signals.map(RiskSignal::code),
+        )
+        assertTrue(ambiguous.uncertainties.any { it.code == "plan_relation_unmapped" })
+    }
+
+    @Test
     fun fullIndexScanWithoutRowsAddsUncertaintyAndKeepsStaticSignal() {
         val refined =
             refineRiskWithPlan(

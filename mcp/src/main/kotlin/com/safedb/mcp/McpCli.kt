@@ -25,6 +25,7 @@ internal const val MCP_USAGE =
        safe-db-mcp recipes list
        safe-db-mcp recipes import /absolute/path/recipe.json
        safe-db-mcp recipes export <recipe_id>
+       safe-db-mcp --version
 
 Add a connection interactively or with flags. Passwords are never flags; use a prompt
 or --password-file /absolute/path.
@@ -58,6 +59,8 @@ internal sealed interface McpCommand {
     data object Stdio : McpCommand
 
     data object Help : McpCommand
+
+    data object Version : McpCommand
 
     data object ConnectionsList : McpCommand
 
@@ -153,6 +156,7 @@ internal object SystemCliIo : CliIo {
 }
 
 private val HELP_FLAGS = setOf("--help", "-h")
+private val VERSION_FLAGS = setOf("--version", "-v")
 
 internal fun isHelpFlag(arg: String): Boolean = arg in HELP_FLAGS
 
@@ -199,12 +203,23 @@ internal fun Throwable.cliErrorMessage(): String =
 internal fun parseMcpArgs(args: Array<String>): McpCommand {
     if (args.isEmpty()) return McpCommand.Stdio
     if (args[0] == "help" || isHelpFlag(args[0])) return McpCommand.Help
+    val firstFlag = args[0].substringBefore('=')
+    if (firstFlag in VERSION_FLAGS) {
+        if ('=' in args[0]) throw McpCliUsageException("Option $firstFlag does not take a value")
+        if (args.size != 1) throw McpCliUsageException()
+        return McpCommand.Version
+    }
     return when (args[0]) {
         "setup" -> parseAddCommand(args.drop(1))
         "connections" -> parseConnectionsCommand(args)
         "settings" -> parseSettingsCommand(args)
         "recipes" -> parseRecipesCommand(args)
-        else -> throw McpCliUsageException()
+        else -> {
+            if (args[0].startsWith("-")) {
+                throw McpCliUsageException("Unknown option: $firstFlag")
+            }
+            throw McpCliUsageException()
+        }
     }
 }
 
@@ -218,7 +233,9 @@ internal suspend fun executeMcpCommand(
     try {
         when (command) {
             McpCommand.Stdio,
-            McpCommand.Help -> error("stdio and help are handled before executeMcpCommand")
+            McpCommand.Help,
+            McpCommand.Version ->
+                error("stdio, help, and version are handled before executeMcpCommand")
             McpCommand.ConnectionsList -> listConnections(service, io)
             is McpCommand.ConnectionsDelete -> deleteConnection(command.id, service, io)
             is McpCommand.ConnectionsAdd ->

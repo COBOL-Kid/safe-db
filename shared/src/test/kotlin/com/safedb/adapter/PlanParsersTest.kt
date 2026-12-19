@@ -489,6 +489,34 @@ class PlanParsersTest {
     }
 
     @Test
+    fun db2LuwSortWithUniqueArgumentMapsToDistinct() {
+        val plan =
+            parseDb2LuwExplain(
+                listOf(
+                    Db2LuwExplainRow(1, null, "RETURN", null, null, null, "", null, 49.4),
+                    Db2LuwExplainRow(
+                        2,
+                        1,
+                        "SORT",
+                        null,
+                        null,
+                        null,
+                        "",
+                        100,
+                        49.4,
+                        sortUnique = true,
+                    ),
+                    Db2LuwExplainRow(3, 2, "TBSCAN", "APP", "ORDERS", "TA", "", 1_000, 49.4),
+                ),
+            )!!
+        assertEquals(
+            listOf(PlanOperationKind.Distinct),
+            plan.blockingOperations.map { it.kind },
+        )
+        assertEquals(setOf("ORDERS"), plan.blockingOperations.single().aliases)
+    }
+
+    @Test
     fun db2LuwIxscanWithoutEqualityFallsBackToRangeOrFullScan() {
         val plan =
             parseDb2LuwExplain(

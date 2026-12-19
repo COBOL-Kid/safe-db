@@ -5,10 +5,12 @@ import com.safedb.model.TableInfo
 import com.safedb.query.isSchemaBlocked
 
 private val DB2_INTERNAL_CATALOG_PREFIXES = listOf("EXPLAIN_", "ADVISE_")
+private val DB2_INTERNAL_CATALOG_TABLES = setOf("OBJECT_METRICS")
 
 internal fun isInternalCatalogTable(dialect: Dialect, table: TableInfo): Boolean =
     dialect == Dialect.Db2 &&
-        DB2_INTERNAL_CATALOG_PREFIXES.any { table.name.startsWith(it, ignoreCase = true) }
+        (DB2_INTERNAL_CATALOG_PREFIXES.any { table.name.startsWith(it, ignoreCase = true) } ||
+            DB2_INTERNAL_CATALOG_TABLES.any { table.name.equals(it, ignoreCase = true) })
 
 internal fun visibleTables(
     tables: List<TableInfo>,

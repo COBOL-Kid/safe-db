@@ -944,6 +944,7 @@ private fun luwExplain(
             )
         sql.contains("EXPLAIN_PREDICATE") ->
             query(listOf("OPERATOR_ID", "PREDICATE_TEXT"), listOf(listOf(1, "STATUS = 'OPEN'")))
+        sql.contains("EXPLAIN_ARGUMENT") -> query(listOf("OPERATOR_ID"), emptyList())
         sql.contains("FROM \"APP\".EXPLAIN_INSTANCE") -> authTables
         sql.contains("FROM SYSTOOLS.EXPLAIN_INSTANCE") -> systoolsTables
         else -> null

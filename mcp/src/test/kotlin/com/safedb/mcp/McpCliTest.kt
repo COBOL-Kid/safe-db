@@ -76,6 +76,12 @@ class McpCliTest {
     }
 
     @Test
+    fun versionFlagsSelectVersion() {
+        assertEquals(McpCommand.Version, parseMcpArgs(arrayOf("--version")))
+        assertEquals(McpCommand.Version, parseMcpArgs(arrayOf("-v")))
+    }
+
+    @Test
     fun emptyArgsAreStdioAndSetupIsAdd() {
         assertEquals(McpCommand.Stdio, parseMcpArgs(emptyArray()))
         val setup = parseMcpArgs(arrayOf("setup", "--dialect", "mysql"))
@@ -155,6 +161,10 @@ class McpCliTest {
                 arrayOf("settings", "default-connection", "c1", "-h=1") to
                     "Option -h does not take a value",
                 arrayOf("settings", "default-connection", "c1", "extra") to MCP_USAGE,
+                arrayOf("--unknown-flag") to "Unknown option: --unknown-flag",
+                arrayOf("--version=1") to "Option --version does not take a value",
+                arrayOf("-v=1") to "Option -v does not take a value",
+                arrayOf("--version", "extra") to MCP_USAGE,
             )
             .forEach { (args, expectedMessage) ->
                 val error =

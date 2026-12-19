@@ -476,6 +476,26 @@ private fun Db2TimedJdbc.queryLuwExplainRows(
                 }
             }
             .groupBy({ it.first }, { it.second })
+    val uniqueSortIds =
+        if (operators.any { it.second.uppercase().contains("SORT") }) {
+            prepare(
+                    "SELECT OPERATOR_ID FROM ${prefix}EXPLAIN_ARGUMENT " +
+                        "WHERE $LUW_KEY_PREDICATE AND ARGUMENT_TYPE = 'UNIQUE' " +
+                        "AND UPPER(RTRIM(ARGUMENT_VALUE)) = 'TRUE'",
+                )
+                .use { ps ->
+                    ps.bindLuwKey(key)
+                    ps.executeQuery().use { rs ->
+                        buildSet {
+                            while (rs.next()) {
+                                add((rs.getObject(1) as Number).toInt())
+                            }
+                        }
+                    }
+                }
+        } else {
+            emptySet()
+        }
     return operators.map { (id, type, cost) ->
         val refs = objects[id].orEmpty()
         val ref = refs.firstOrNull { isDb2TableObject(it.objectType) } ?: refs.firstOrNull()
@@ -489,6 +509,7 @@ private fun Db2TimedJdbc.queryLuwExplainRows(
             predicateText = predicates[id].orEmpty().joinToString(" "),
             estimatedRows = producedRows[id],
             totalCost = cost,
+            sortUnique = id in uniqueSortIds,
         )
     }
 }

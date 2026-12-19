@@ -17,7 +17,7 @@ plugins {
 
 group = "com.safedb"
 
-version = "1.2.1"
+version = "1.2.2"
 
 kotlin { jvmToolchain(25) }
 

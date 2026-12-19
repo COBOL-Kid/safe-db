@@ -30,6 +30,7 @@ import kotlinx.coroutines.launch
 class AppViewModel(
     service: SafeDbService,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    private val computeDispatcher: CoroutineDispatcher = Dispatchers.Default.limitedParallelism(1),
 ) {
     private val service = DispatchingSafeDbService(service, ioDispatcher)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
@@ -259,6 +260,7 @@ class AppViewModel(
             ExploreViewModel(
                 createExploreSession(connection, sample.spec, sample.result),
                 computationScope = scope,
+                computeDispatcher = computeDispatcher,
                 ioDispatcher = ioDispatcher,
                 sampleRunId = sample.runId,
             )
@@ -276,6 +278,7 @@ class AppViewModel(
             ExploreViewModel(
                 createExploreSession(connection, sample.spec, sample.result),
                 computationScope = scope,
+                computeDispatcher = computeDispatcher,
                 ioDispatcher = ioDispatcher,
                 initialRecipe = recipe,
                 sampleRunId = sample.runId,
@@ -422,6 +425,7 @@ class AppViewModel(
                     session = createExploreSession(connection, sample.spec, sample.result),
                     initialWorkspace = current.workspace,
                     computationScope = scope,
+                    computeDispatcher = computeDispatcher,
                     ioDispatcher = ioDispatcher,
                     sampleRunId = sample.runId,
                 )

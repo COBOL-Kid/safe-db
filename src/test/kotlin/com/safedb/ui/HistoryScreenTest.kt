@@ -391,7 +391,7 @@ class HistoryScreenTest {
 
 private class HistoryScreenHarness(entries: MutableList<HistoryEntry> = defaultHistoryEntries()) {
     val service = HistoryScreenService(entries)
-    val viewModel = AppViewModel(service, Dispatchers.Unconfined)
+    val viewModel = AppViewModel(service, Dispatchers.Unconfined, Dispatchers.Unconfined)
 }
 
 private class HistoryScreenService(private val entries: MutableList<HistoryEntry>) :

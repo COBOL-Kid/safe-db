@@ -29,6 +29,19 @@ import kotlinx.serialization.json.jsonPrimitive
 
 class PivotResultToolTest {
     @Test
+    fun pivotResultPublishesStructuredNestedInputSchemas(): Unit = runBlocking {
+        withTempMcpClient(exploreSampleService()) { client ->
+            val tool = client.listTools().tools.single { it.name == "pivot_result" }
+            val props = tool.inputSchema.properties ?: error("missing properties")
+            assertTrue("items" in props.getValue("row_dimensions").jsonObject)
+            assertTrue("items" in props.getValue("column_dimensions").jsonObject)
+            assertTrue("items" in props.getValue("measures").jsonObject)
+            assertTrue("items" in props.getValue("filters").jsonObject)
+            assertTrue("properties" in props.getValue("sort").jsonObject)
+        }
+    }
+
+    @Test
     fun pivotResultUsesTheDefaultConfiguration(): Unit = runBlocking {
         val service = exploreSampleService()
         withTempMcpClient(service) { client ->
