@@ -39,7 +39,7 @@ class AppViewModelDiscardedHistoryTest {
             val gate = CompletableDeferred<Unit>()
             val started = CompletableDeferred<Unit>()
             val service = FakeSafeDbService(queryGate = gate, queryStarted = started)
-            val viewModel = AppViewModel(service, dispatcher)
+            val viewModel = AppViewModel(service, dispatcher, dispatcher)
             try {
                 advanceUntilIdle()
 
@@ -73,7 +73,7 @@ class AppViewModelDiscardedHistoryTest {
             val gate = CompletableDeferred<Unit>()
             val started = CompletableDeferred<Unit>()
             val service = FakeSafeDbService(queryGate = gate, queryStarted = started)
-            val viewModel = AppViewModel(service, dispatcher)
+            val viewModel = AppViewModel(service, dispatcher, dispatcher)
             try {
                 advanceUntilIdle()
                 viewModel.query.addTable(sampleTable())
@@ -108,7 +108,7 @@ class AppViewModelDiscardedHistoryTest {
                     queryStarted = started,
                     executionError = "An I/O error occurred while sending to the backend.",
                 )
-            val viewModel = AppViewModel(service, dispatcher)
+            val viewModel = AppViewModel(service, dispatcher, dispatcher)
             try {
                 advanceUntilIdle()
 
@@ -134,7 +134,7 @@ class AppViewModelDiscardedHistoryTest {
             val gate = CompletableDeferred<Unit>()
             val started = CompletableDeferred<Unit>()
             val service = FakeSafeDbService(queryGate = gate, queryStarted = started)
-            val viewModel = AppViewModel(service, dispatcher)
+            val viewModel = AppViewModel(service, dispatcher, dispatcher)
             try {
                 advanceUntilIdle()
                 viewModel.query.addTable(sampleTable())
@@ -160,7 +160,7 @@ class AppViewModelDiscardedHistoryTest {
     fun genuineFailedRunStillAppearsInHistory() =
         runTest(dispatcher) {
             val service = FakeSafeDbService(executionError = "Query timed out after 10000ms")
-            val viewModel = AppViewModel(service, dispatcher)
+            val viewModel = AppViewModel(service, dispatcher, dispatcher)
             try {
                 advanceUntilIdle()
 

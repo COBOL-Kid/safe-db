@@ -54,7 +54,7 @@ class AppViewModelTest {
     fun restoreQueryForConnectionLoadsSchemaAndHydratesSpec() =
         runTest(dispatcher) {
             val service = FakeSafeDbService()
-            val viewModel = AppViewModel(service, dispatcher)
+            val viewModel = AppViewModel(service, dispatcher, dispatcher)
             advanceUntilIdle()
 
             var completed: Boolean? = null
@@ -82,7 +82,7 @@ class AppViewModelTest {
                             TableInfo("reporting", "orders", emptyList(), emptyList()),
                         ),
                 )
-            val viewModel = AppViewModel(service, dispatcher)
+            val viewModel = AppViewModel(service, dispatcher, dispatcher)
             advanceUntilIdle()
             val spec =
                 sampleSpec()
@@ -106,7 +106,7 @@ class AppViewModelTest {
     fun lockCredentialsDelegatesThroughService() =
         runTest(dispatcher) {
             val service = FakeSafeDbService()
-            val viewModel = AppViewModel(service, dispatcher)
+            val viewModel = AppViewModel(service, dispatcher, dispatcher)
             advanceUntilIdle()
 
             viewModel.lockCredentials()
@@ -119,7 +119,7 @@ class AppViewModelTest {
     fun openExploreCreatesSessionAndCloseClearsIt() =
         runTest(dispatcher) {
             val service = FakeSafeDbService()
-            val viewModel = AppViewModel(service, dispatcher)
+            val viewModel = AppViewModel(service, dispatcher, dispatcher)
             advanceUntilIdle()
             val connection =
                 ConnectionDef(
@@ -145,7 +145,11 @@ class AppViewModelTest {
                 BuilderQuerySample(connection.id, sampleSpec(), result),
             )
 
-            assertEquals("Local", viewModel.explore.value?.session?.connectionLabel)
+            val explore = assertNotNull(viewModel.explore.value)
+            assertEquals("Local", explore.session.connectionLabel)
+            assertTrue(explore.isLoading(ExploreMode.Pivot))
+            advanceUntilIdle()
+            assertFalse(explore.isLoading(ExploreMode.Pivot))
             viewModel.closeExplore()
             assertNull(viewModel.explore.value)
         }
@@ -153,7 +157,7 @@ class AppViewModelTest {
     @Test
     fun openExploreRecordsTheOriginScreen() =
         runTest(dispatcher) {
-            val viewModel = AppViewModel(FakeSafeDbService(), dispatcher)
+            val viewModel = AppViewModel(FakeSafeDbService(), dispatcher, dispatcher)
             try {
                 advanceUntilIdle()
                 val connection = testConnection()
@@ -181,7 +185,7 @@ class AppViewModelTest {
     fun refreshExploreSampleReplacesSessionSampleAndSpecHash() =
         runTest(dispatcher) {
             val service = FakeSafeDbService()
-            val viewModel = AppViewModel(service, dispatcher)
+            val viewModel = AppViewModel(service, dispatcher, dispatcher)
             advanceUntilIdle()
             val connection =
                 ConnectionDef(
@@ -247,6 +251,7 @@ class AppViewModelTest {
                         connectionsLoadGate = connectionsGate,
                     ),
                     dispatcher,
+                    dispatcher,
                 )
             runCurrent()
 
@@ -267,7 +272,7 @@ class AppViewModelTest {
     fun queryBackedRecipeRestoresRunsAndOpensMatchingExploreSession() =
         runTest(dispatcher) {
             val service = FakeSafeDbService()
-            val viewModel = AppViewModel(service, dispatcher)
+            val viewModel = AppViewModel(service, dispatcher, dispatcher)
             try {
                 advanceUntilIdle()
                 val connection = testConnection()
@@ -302,7 +307,7 @@ class AppViewModelTest {
     fun queryBackedRecipeRemainsPendingAcrossConfirmation() =
         runTest(dispatcher) {
             val service = FakeSafeDbService(confirmationRequired = true)
-            val viewModel = AppViewModel(service, dispatcher)
+            val viewModel = AppViewModel(service, dispatcher, dispatcher)
             try {
                 advanceUntilIdle()
                 viewModel.query.onQueryRiskGateChanged(QueryRiskGate.Standard)
@@ -346,7 +351,7 @@ class AppViewModelTest {
     fun queryBackedRecipeRiskBlockTerminatesPendingRun() =
         runTest(dispatcher) {
             val service = FakeSafeDbService(riskGateFirstRun = true)
-            val viewModel = AppViewModel(service, dispatcher)
+            val viewModel = AppViewModel(service, dispatcher, dispatcher)
             advanceUntilIdle()
             val connection = testConnection()
             val recipe =
@@ -382,7 +387,7 @@ class AppViewModelTest {
     fun queryBackedRecipeIsCancelledWhenTheBuilderQueryNoLongerMatchesTheRecipe() =
         runTest(dispatcher) {
             val service = FakeSafeDbService()
-            val viewModel = AppViewModel(service, dispatcher)
+            val viewModel = AppViewModel(service, dispatcher, dispatcher)
             try {
                 advanceUntilIdle()
                 val connection = testConnection()
@@ -416,7 +421,7 @@ class AppViewModelTest {
         runTest(dispatcher) {
             val gate = CompletableDeferred<Unit>()
             val service = FakeSafeDbService(queryGate = gate)
-            val viewModel = AppViewModel(service, dispatcher)
+            val viewModel = AppViewModel(service, dispatcher, dispatcher)
             advanceUntilIdle()
             val connection = testConnection()
             val recipe =
@@ -444,7 +449,7 @@ class AppViewModelTest {
     fun queryBackedRecipeDoesNotRemainPendingWhenHydratedQueryCannotRun() =
         runTest(dispatcher) {
             val service = FakeSafeDbService(schemaTables = emptyList())
-            val viewModel = AppViewModel(service, dispatcher)
+            val viewModel = AppViewModel(service, dispatcher, dispatcher)
             advanceUntilIdle()
             val connection = testConnection()
             val recipe =
@@ -473,7 +478,7 @@ class AppViewModelTest {
     fun restoreReusesLoadedSchemaAndRecipeRunDoesNotReload() =
         runTest(dispatcher) {
             val service = FakeSafeDbService()
-            val viewModel = AppViewModel(service, dispatcher)
+            val viewModel = AppViewModel(service, dispatcher, dispatcher)
             try {
                 advanceUntilIdle()
                 viewModel.restoreQueryForConnection("c1", sampleSpec())
@@ -508,7 +513,7 @@ class AppViewModelTest {
             val gate = CompletableDeferred<Unit>()
             val started = CompletableDeferred<Unit>()
             val service = FakeSafeDbService(queryGate = gate, queryStarted = started)
-            val viewModel = AppViewModel(service, dispatcher)
+            val viewModel = AppViewModel(service, dispatcher, dispatcher)
             try {
                 advanceUntilIdle()
                 viewModel.restoreQueryForConnection("c1", sampleSpec())
@@ -558,7 +563,7 @@ class AppViewModelTest {
             val gate = CompletableDeferred<Unit>()
             val started = CompletableDeferred<Unit>()
             val service = FakeSafeDbService(queryGate = gate, queryStarted = started)
-            val viewModel = AppViewModel(service, dispatcher)
+            val viewModel = AppViewModel(service, dispatcher, dispatcher)
             try {
                 advanceUntilIdle()
 
@@ -601,7 +606,7 @@ class AppViewModelTest {
     fun recipeRunIsSuppressedWhileTheSqlEditorAwaitsConfirmation() =
         runTest(dispatcher) {
             val service = FakeSafeDbService(confirmationRequired = true)
-            val viewModel = AppViewModel(service, dispatcher)
+            val viewModel = AppViewModel(service, dispatcher, dispatcher)
             try {
                 advanceUntilIdle()
 
@@ -640,7 +645,7 @@ class AppViewModelTest {
     fun settledSqlRiskRejectionDoesNotBlockBuilderOrRecipes() =
         runTest(dispatcher) {
             val service = FakeSafeDbService(riskGateFirstRun = true)
-            val viewModel = AppViewModel(service, dispatcher)
+            val viewModel = AppViewModel(service, dispatcher, dispatcher)
             try {
                 advanceUntilIdle()
 
@@ -677,7 +682,7 @@ class AppViewModelTest {
     fun completedBuilderAndSqlQueriesAppearInHistoryWithoutReload() =
         runTest(dispatcher) {
             val service = FakeSafeDbService()
-            val viewModel = AppViewModel(service, dispatcher)
+            val viewModel = AppViewModel(service, dispatcher, dispatcher)
             try {
                 advanceUntilIdle()
                 assertTrue(viewModel.history.entries.value.isEmpty())
@@ -720,7 +725,7 @@ class AppViewModelTest {
     fun settledBuilderRiskRejectionDoesNotBlockTheSqlEditor() =
         runTest(dispatcher) {
             val service = FakeSafeDbService(riskGateFirstRun = true)
-            val viewModel = AppViewModel(service, dispatcher)
+            val viewModel = AppViewModel(service, dispatcher, dispatcher)
             try {
                 advanceUntilIdle()
 
@@ -749,7 +754,7 @@ class AppViewModelTest {
     fun exploreOriginContextAndRefreshActiveSampleHandleBuilderAndSqlOrigins() =
         runTest(dispatcher) {
             val service = FakeSafeDbService()
-            val viewModel = AppViewModel(service, dispatcher)
+            val viewModel = AppViewModel(service, dispatcher, dispatcher)
             try {
                 advanceUntilIdle()
                 val connection = testConnection()
@@ -881,7 +886,7 @@ class AppViewModelTest {
     fun runRecipeFromExploreSelectsConnectionClosesExploreAndNavigates() =
         runTest(dispatcher) {
             val service = FakeSafeDbService()
-            val viewModel = AppViewModel(service, dispatcher)
+            val viewModel = AppViewModel(service, dispatcher, dispatcher)
             try {
                 advanceUntilIdle()
                 val connection = testConnection()
@@ -935,7 +940,7 @@ class AppViewModelTest {
     fun settingsLoadDefaultSchemaOptionsReusesSchemaLoadedInAppViewModel() =
         runTest(dispatcher) {
             val service = FakeSafeDbService()
-            val viewModel = AppViewModel(service, dispatcher)
+            val viewModel = AppViewModel(service, dispatcher, dispatcher)
             try {
                 advanceUntilIdle()
                 viewModel.schema.load("c1")
@@ -975,7 +980,7 @@ class AppViewModelTest {
                             else -> throw ConnectionNotFoundException()
                         }
                 }
-            val viewModel = AppViewModel(service, dispatcher)
+            val viewModel = AppViewModel(service, dispatcher, dispatcher)
             try {
                 advanceUntilIdle()
                 viewModel.restoreQueryForConnection("c1", sampleSpec())
@@ -1031,7 +1036,7 @@ class AppViewModelTest {
                             throw ConnectionNotFoundException()
                         }
                 }
-            val viewModel = AppViewModel(service, dispatcher)
+            val viewModel = AppViewModel(service, dispatcher, dispatcher)
             try {
                 advanceUntilIdle()
                 viewModel.restoreQueryForConnection("c1", sampleSpec())
@@ -1068,7 +1073,7 @@ class AppViewModelTest {
                             else -> throw ConnectionNotFoundException()
                         }
                 }
-            val viewModel = AppViewModel(service, dispatcher)
+            val viewModel = AppViewModel(service, dispatcher, dispatcher)
             try {
                 advanceUntilIdle()
                 var firstCompleted: Boolean? = null
@@ -1113,7 +1118,7 @@ class AppViewModelTest {
                             else -> throw ConnectionNotFoundException()
                         }
                 }
-            val vm2 = AppViewModel(service2, dispatcher)
+            val vm2 = AppViewModel(service2, dispatcher, dispatcher)
             try {
                 advanceUntilIdle()
                 var staleCompleted: Boolean? = null
@@ -1142,7 +1147,7 @@ class AppViewModelTest {
     @Test
     fun restoreQueryWithMissingSchemaSetsPreferredSchemaWarning() =
         runTest(dispatcher) {
-            val viewModel = AppViewModel(FakeSafeDbService(), dispatcher)
+            val viewModel = AppViewModel(FakeSafeDbService(), dispatcher, dispatcher)
             try {
                 advanceUntilIdle()
                 val spec =
@@ -1170,7 +1175,7 @@ class AppViewModelTest {
                 object : FakeSafeDbServiceSupport() {
                     override suspend fun getSchema(connectionId: String): Schema = c2Gate.await()
                 }
-            val viewModel = AppViewModel(service, dispatcher)
+            val viewModel = AppViewModel(service, dispatcher, dispatcher)
             try {
                 advanceUntilIdle()
                 var staleLoaded: Boolean? = null
@@ -1212,7 +1217,7 @@ class AppViewModelTest {
                         throw IllegalStateException("unreachable")
                     }
                 }
-            val viewModel = AppViewModel(service, dispatcher)
+            val viewModel = AppViewModel(service, dispatcher, dispatcher)
             try {
                 advanceUntilIdle()
                 var restoredCalled = false
@@ -1248,7 +1253,7 @@ class AppViewModelTest {
                 object : FakeSafeDbServiceSupport() {
                     override suspend fun getSchema(connectionId: String): Schema = gate.await()
                 }
-            val viewModel = AppViewModel(service, dispatcher)
+            val viewModel = AppViewModel(service, dispatcher, dispatcher)
             advanceUntilIdle()
 
             viewModel.restoreQueryForConnection("c1", sampleSpec())
@@ -1267,7 +1272,7 @@ class AppViewModelTest {
                 object : FakeSafeDbServiceSupport() {
                     override suspend fun getSchema(connectionId: String): Schema = gate.await()
                 }
-            val viewModel = AppViewModel(service, dispatcher)
+            val viewModel = AppViewModel(service, dispatcher, dispatcher)
             try {
                 advanceUntilIdle()
                 var restoredResult: Boolean? = null
@@ -1298,7 +1303,7 @@ class AppViewModelTest {
                         throw ConnectionNotFoundException()
                     }
                 }
-            val viewModel = AppViewModel(service, dispatcher)
+            val viewModel = AppViewModel(service, dispatcher, dispatcher)
             try {
                 advanceUntilIdle()
                 val connection = testConnection()

@@ -639,7 +639,7 @@ private class HomeScreenHarness(
     connectionsGate: CompletableDeferred<List<ConnectionDef>>? = null,
 ) {
     val service = HomeScreenService(queries, connections, history, settings, connectionsGate)
-    val viewModel = AppViewModel(service, Dispatchers.Unconfined)
+    val viewModel = AppViewModel(service, Dispatchers.Unconfined, Dispatchers.Unconfined)
 }
 
 private class HomeScreenService(

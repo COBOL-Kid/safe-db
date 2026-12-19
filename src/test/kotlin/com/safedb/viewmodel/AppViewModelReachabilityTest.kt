@@ -35,7 +35,7 @@ class AppViewModelReachabilityTest {
     fun refreshDatabaseReachabilityClearsPreviousSuccessAndSkipsNullConnection() =
         runTest(dispatcher) {
             val service = FakeSafeDbService(testConnectionOutcome = Result.success("ok"))
-            val viewModel = AppViewModel(service, dispatcher)
+            val viewModel = AppViewModel(service, dispatcher, dispatcher)
             try {
                 advanceUntilIdle()
                 assertEquals(
@@ -66,7 +66,7 @@ class AppViewModelReachabilityTest {
     fun refreshDatabaseReachabilityBecomesConnectedAfterSuccessfulProbe() =
         runTest(dispatcher) {
             val service = FakeSafeDbService(testConnectionOutcome = Result.success("ok"))
-            val viewModel = AppViewModel(service, dispatcher)
+            val viewModel = AppViewModel(service, dispatcher, dispatcher)
             try {
                 advanceUntilIdle()
 
@@ -88,7 +88,7 @@ class AppViewModelReachabilityTest {
                 FakeSafeDbService(
                     testConnectionOutcome = Result.failure(IllegalStateException("denied")),
                 )
-            val viewModel = AppViewModel(service, dispatcher)
+            val viewModel = AppViewModel(service, dispatcher, dispatcher)
             try {
                 advanceUntilIdle()
 
@@ -109,7 +109,7 @@ class AppViewModelReachabilityTest {
     fun refreshDatabaseReachabilityEntersCheckingOnConnectionSwitchBeforeResolving() =
         runTest(dispatcher) {
             val service = FakeSafeDbService(testConnectionOutcome = Result.success("ok"))
-            val viewModel = AppViewModel(service, dispatcher)
+            val viewModel = AppViewModel(service, dispatcher, dispatcher)
             try {
                 advanceUntilIdle()
 
@@ -150,7 +150,7 @@ class AppViewModelReachabilityTest {
                     testConnectionStarted = started,
                     testConnectionOutcome = Result.success("ok"),
                 )
-            val viewModel = AppViewModel(service, dispatcher)
+            val viewModel = AppViewModel(service, dispatcher, dispatcher)
             try {
                 advanceUntilIdle()
 
@@ -178,7 +178,7 @@ class AppViewModelReachabilityTest {
     fun refreshDatabaseReachabilityPollsTheSameConnectionAgainWithoutFlashing() =
         runTest(dispatcher) {
             val service = FakeSafeDbService(testConnectionOutcome = Result.success("ok"))
-            val viewModel = AppViewModel(service, dispatcher)
+            val viewModel = AppViewModel(service, dispatcher, dispatcher)
             try {
                 advanceUntilIdle()
 
@@ -208,7 +208,7 @@ class AppViewModelReachabilityTest {
     fun refreshDatabaseReachabilityStaysConnectedUntilALaterFailedPollReturns() =
         runTest(dispatcher) {
             val service = FakeSafeDbService(testConnectionOutcome = Result.success("ok"))
-            val viewModel = AppViewModel(service, dispatcher)
+            val viewModel = AppViewModel(service, dispatcher, dispatcher)
             try {
                 advanceUntilIdle()
 
@@ -244,7 +244,7 @@ class AppViewModelReachabilityTest {
     fun inactiveWindowSkipsReachabilityProbesAndResumesOnReactivation() =
         runTest(dispatcher) {
             val service = FakeSafeDbService(testConnectionOutcome = Result.success("ok"))
-            val viewModel = AppViewModel(service, dispatcher)
+            val viewModel = AppViewModel(service, dispatcher, dispatcher)
             try {
                 advanceUntilIdle()
 
@@ -281,7 +281,7 @@ class AppViewModelReachabilityTest {
     fun connectionSwitchWhileWindowInactiveStaysCheckingUntilWindowActivates() =
         runTest(dispatcher) {
             val service = FakeSafeDbService(testConnectionOutcome = Result.success("ok"))
-            val viewModel = AppViewModel(service, dispatcher)
+            val viewModel = AppViewModel(service, dispatcher, dispatcher)
             try {
                 advanceUntilIdle()
 
@@ -309,7 +309,7 @@ class AppViewModelReachabilityTest {
                 FakeSafeDbService(
                     testConnectionOutcome = Result.failure(IllegalStateException("bad password")),
                 )
-            val viewModel = AppViewModel(service, dispatcher)
+            val viewModel = AppViewModel(service, dispatcher, dispatcher)
             try {
                 advanceUntilIdle()
                 val connection = testConnection()
@@ -387,7 +387,7 @@ class AppViewModelReachabilityTest {
                     testConnectionStarted = started,
                     testConnectionOutcome = Result.failure(IllegalStateException("stale failure")),
                 )
-            val viewModel = AppViewModel(service, dispatcher)
+            val viewModel = AppViewModel(service, dispatcher, dispatcher)
             try {
                 advanceUntilIdle()
                 val connection = testConnection()

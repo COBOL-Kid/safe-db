@@ -849,7 +849,7 @@ private fun withBuilderChrome(
     prepare: (AppState, AppViewModel) -> Unit,
     body: (ImageComposeScene) -> Unit,
 ) {
-    val viewModel = AppViewModel(service, Dispatchers.Unconfined)
+    val viewModel = AppViewModel(service, Dispatchers.Unconfined, Dispatchers.Unconfined)
     val appState = AppState()
     try {
         val selection = SchemaSelectionIntent("public", SchemaSelectionSource.User)

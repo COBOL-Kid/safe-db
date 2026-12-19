@@ -127,7 +127,8 @@ class SqlChromeLayoutTest {
 
     @Test
     fun sqlRouteWithoutConnectionShowsChooseDatabaseEmptyState() {
-        val viewModel = AppViewModel(FakeSafeDbServiceSupport(), Dispatchers.Unconfined)
+        val service = FakeSafeDbServiceSupport()
+        val viewModel = AppViewModel(service, Dispatchers.Unconfined, Dispatchers.Unconfined)
         val appState = AppState()
         try {
             appState.navigate(AppRoute.Sql)
@@ -167,8 +168,8 @@ class SqlChromeLayoutTest {
     @Test
     fun completionPopupDismissesOnOutsideClicksWithoutStealingInsideOrPopupClicks() {
         var ran = false
-        val viewModel =
-            AppViewModel(SqlChromeService(onRun = { ran = true }), Dispatchers.Unconfined)
+        val service = SqlChromeService(onRun = { ran = true })
+        val viewModel = AppViewModel(service, Dispatchers.Unconfined, Dispatchers.Unconfined)
         val appState = AppState()
         try {
             val selection = SchemaSelectionIntent("public", SchemaSelectionSource.User)
@@ -277,7 +278,7 @@ private fun withSqlChrome(
     service: SqlChromeService = SqlChromeService(),
     body: (ImageComposeScene) -> Unit,
 ) {
-    val viewModel = AppViewModel(service, Dispatchers.Unconfined)
+    val viewModel = AppViewModel(service, Dispatchers.Unconfined, Dispatchers.Unconfined)
     val appState = AppState()
     try {
         val selection = SchemaSelectionIntent("public", SchemaSelectionSource.User)
