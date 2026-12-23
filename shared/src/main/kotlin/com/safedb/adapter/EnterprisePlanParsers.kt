@@ -75,13 +75,33 @@ internal fun parseSqlServerPlan(raw: String): NormalizedQueryPlan? = runCatching
                     "Table Scan" -> PlanAccessMethod.TableScan
                     else -> PlanAccessMethod.Other
                 }
+            val isFullScan =
+                method == PlanAccessMethod.TableScan || method == PlanAccessMethod.FullIndexScan
+            val hasPredicate =
+                isFullScan && relOp.getElementsByTagNameNS("*", "Predicate").length > 0
+            val scanRows =
+                if (hasPredicate) {
+                    val tableCardinality =
+                        relOp.getAttribute("TableCardinality").toDoubleOrNull()?.let { card ->
+                            val rebinds =
+                                relOp.getAttribute("EstimateRebinds").toDoubleOrNull() ?: 0.0
+                            val rewinds =
+                                relOp.getAttribute("EstimateRewinds").toDoubleOrNull() ?: 0.0
+                            (card * (1.0 + rebinds + rewinds)).toLong()
+                        }
+                    if (rows != null && tableCardinality != null) maxOf(rows, tableCardinality)
+                    else rows ?: tableCardinality
+                } else {
+                    rows
+                }
             relations +=
                 PlanRelationAccess(
                     schema = firstObject.getAttribute("Schema").unquoteSqlServer().ifBlank { null },
                     table = firstObject.getAttribute("Table").unquoteSqlServer().ifBlank { null },
                     alias = firstObject.getAttribute("Alias").unquoteSqlServer().ifBlank { null },
                     method = method,
-                    estimatedRows = rows,
+                    estimatedRows = scanRows,
+                    filteredScan = hasPredicate,
                 )
         }
         if (

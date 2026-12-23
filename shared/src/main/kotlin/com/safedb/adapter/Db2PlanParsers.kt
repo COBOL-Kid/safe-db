@@ -99,6 +99,7 @@ internal fun parseDb2LuwExplain(
             alias = tableName,
             method = method,
             estimatedRows = row.estimatedRows,
+            filteredScan = method == PlanAccessMethod.TableScan && row.predicateText.isNotBlank(),
         )
     }
     val joins =

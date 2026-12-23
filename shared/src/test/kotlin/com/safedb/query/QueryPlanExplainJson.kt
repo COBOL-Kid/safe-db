@@ -6,6 +6,9 @@ internal const val POSTGRES_UNBOUNDED_SEQ_SCAN =
 internal const val POSTGRES_LIMITED_SEQ_SCAN =
     """[{"Plan":{"Node Type":"Limit","Plan Rows":1,"Plans":[{"Node Type":"Seq Scan","Schema":"analytics","Relation Name":"scan_events","Alias":"t0","Plan Rows":1000000}]}}]"""
 
+internal const val POSTGRES_FILTERED_SEQ_SCAN =
+    """[{"Plan":{"Node Type":"Seq Scan","Schema":"analytics","Relation Name":"scan_events","Alias":"t0","Plan Rows":1,"Filter":"(note = 'nonexistent-scan-probe'::text)"}}]"""
+
 internal const val MYSQL_UNBOUNDED_TABLE_SCAN =
     """{"query_block":{"query_cost":"204212.05","table":{"table_name":"scan_events","table_alias":"t0","access_type":"ALL","rows_examined_per_scan":1000000}}}"""
 

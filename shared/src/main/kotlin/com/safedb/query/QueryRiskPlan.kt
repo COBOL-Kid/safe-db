@@ -1,6 +1,7 @@
 package com.safedb.query
 
 import com.safedb.model.EvidenceConfidence
+import com.safedb.model.LARGE_TABLE_ROW_ESTIMATE
 import com.safedb.model.NormalizedQueryPlan
 import com.safedb.model.PlanAccessMethod
 import com.safedb.model.PlanJoinEvidence
@@ -10,6 +11,9 @@ import com.safedb.model.PlanUnavailableReason
 import com.safedb.model.QuerySpec
 import com.safedb.model.Schema
 import com.safedb.model.TableInfo
+import com.safedb.model.TableSizeClass
+
+private const val MATERIAL_ROW_THRESHOLD = 10_000L
 
 internal enum class EstimatedRowBand {
     Low,
@@ -19,7 +23,7 @@ internal enum class EstimatedRowBand {
 
 internal fun estimatedRowBand(rows: Long): EstimatedRowBand =
     when {
-        rows < 10_000 -> EstimatedRowBand.Low
+        rows < MATERIAL_ROW_THRESHOLD -> EstimatedRowBand.Low
         rows < 100_000 -> EstimatedRowBand.Material
         else -> EstimatedRowBand.High
     }
@@ -31,6 +35,10 @@ fun refineRiskWithPlan(
     schema: Schema,
 ): QueryRiskAssessment {
     val tablesByAlias = tablesByAlias(spec, schema)
+    val filteredAliases =
+        analyzePredicate(spec.filters, spec.connectorOverrides).leaves.mapTo(mutableSetOf()) {
+            it.tableAlias
+        }
     val replacements = mutableMapOf<RiskTarget, RiskSignal?>()
     val uncertainties = staticAssessment.uncertainties.toMutableList()
 
@@ -45,11 +53,13 @@ fun refineRiskWithPlan(
     }
 
     val mergedRelations = mergePartitionedRelations(plan.relations, spec, tablesByAlias)
+    val effectiveRelations = ArrayList<PlanRelationAccess>(mergedRelations.size)
     val resolvedRelations = ArrayList<ResolvedPlanRelation>(mergedRelations.size)
     for (relation in mergedRelations) {
         val alias =
             resolvePlanAlias(relation.alias, relation.schema, relation.table, spec, tablesByAlias)
         if (alias == null) {
+            effectiveRelations += relation
             uncertainties +=
                 RiskUncertainty(
                     "plan_relation_unmapped",
@@ -62,8 +72,13 @@ fun refineRiskWithPlan(
                 )
             continue
         }
-        resolvedRelations += ResolvedPlanRelation(alias, relation)
         val tableInfo = tablesByAlias[alias]
+        val effectiveRows = effectiveScanRows(relation, alias, tableInfo, spec, filteredAliases)
+        val effectiveRelation =
+            if (effectiveRows == relation.estimatedRows) relation
+            else relation.copy(estimatedRows = effectiveRows)
+        effectiveRelations += effectiveRelation
+        resolvedRelations += ResolvedPlanRelation(alias, effectiveRelation)
         val subject =
             tableInfo?.subject(alias)
                 ?: RiskSubject(
@@ -87,7 +102,7 @@ fun refineRiskWithPlan(
             )
         }
         val target = RiskTarget.Access(alias)
-        val band = relation.estimatedRows?.let(::estimatedRowBand)
+        val band = effectiveRows?.let(::estimatedRowBand)
         val replacement =
             when (relation.method) {
                 PlanAccessMethod.BoundedLookup -> null
@@ -207,7 +222,7 @@ fun refineRiskWithPlan(
     // collapse into the single strongest plan-based replacement for that target.
     val retained = staticAssessment.signals.filterNot { it.target in replacements }
     val active =
-        if (planRowsAreSmall(mergedRelations, plan.joins)) {
+        if (planRowsAreSmall(effectiveRelations, plan.joins)) {
             retained.filterNot(::staticJoinRiskClearedBySmallPlan)
         } else {
             retained
@@ -228,6 +243,36 @@ fun preserveStaticRiskForUnavailablePlan(
                     reason.name,
                 ),
     )
+
+// Postgres, Oracle, Db2, and SQL Server (without TableCardinality) report post-filter output
+// rows on a full scan, so a selective unindexed predicate can look like a 1-row scan even when
+// the engine reads the entire table. Only an unfiltered LIMIT-bounded scan can stop early.
+private fun effectiveScanRows(
+    relation: PlanRelationAccess,
+    alias: String,
+    tableInfo: TableInfo?,
+    spec: QuerySpec,
+    filteredAliases: Set<String>,
+): Long? {
+    val planRows = relation.estimatedRows ?: return null
+    if (
+        relation.method != PlanAccessMethod.TableScan &&
+            relation.method != PlanAccessMethod.FullIndexScan
+    ) {
+        return planRows
+    }
+    val canShortCircuitEarly = !spec.uncapped && !relation.filteredScan && alias !in filteredAliases
+    if (canShortCircuitEarly) return planRows
+    val floor =
+        when (tableInfo?.tableSize?.sizeClass) {
+            TableSizeClass.Large -> LARGE_TABLE_ROW_ESTIMATE
+            TableSizeClass.Medium -> MATERIAL_ROW_THRESHOLD
+            TableSizeClass.Small,
+            TableSizeClass.Unknown,
+            null -> return planRows
+        }
+    return maxOf(planRows, floor)
+}
 
 // Postgres appends a per-partition suffix to the query alias (t0_1, t0_2).
 private val partitionAliasSuffix = Regex("_\\d+$")
@@ -262,6 +307,7 @@ private fun mergePartitionedRelations(
                             estimatedRows = if (rows.isEmpty()) null else rows.sum(),
                             specializedTextEvidence =
                                 group.any(PlanRelationAccess::specializedTextEvidence),
+                            filteredScan = group.any(PlanRelationAccess::filteredScan),
                         ),
                 )
             }

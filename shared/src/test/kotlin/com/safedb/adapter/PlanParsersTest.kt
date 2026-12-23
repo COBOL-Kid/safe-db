@@ -752,4 +752,77 @@ class PlanParsersTest {
             oracle.relations.first { it.table == "ITEMS_IX" }.method,
         )
     }
+
+    @Test
+    fun filteredFullScansTrackFilterEvidenceAndSkipLimitEarlyStopCapping() {
+        val pgFilteredLimit =
+            parsePostgresPlan(
+                """[{"Plan":{"Node Type":"Limit","Plan Rows":10,"Total Cost":20421.0,"Plans":[{"Node Type":"Seq Scan","Schema":"analytics","Relation Name":"scan_events","Alias":"t0","Plan Rows":50000,"Filter":"(note = 'rare'::text)"}]}}]""",
+            )
+        assertNotNull(pgFilteredLimit)
+        val pgRel = pgFilteredLimit.relations.single()
+        assertEquals(PlanAccessMethod.TableScan, pgRel.method)
+        assertEquals(50_000, pgRel.estimatedRows)
+        assertTrue(pgRel.filteredScan)
+
+        val mysql8FilteredLimit =
+            parseMySqlPlan(
+                """{"query_block":{"table":{"table_name":"scan_events","table_alias":"t0","access_type":"ALL","rows_examined_per_scan":906091,"attached_condition":"(scan_events.note = 'rare')"}}}""",
+                queryLimit = 10,
+            )
+        assertNotNull(mysql8FilteredLimit)
+        val mysql8Rel = mysql8FilteredLimit.relations.single()
+        assertEquals(906_091, mysql8Rel.estimatedRows)
+        assertTrue(mysql8Rel.filteredScan)
+
+        val mysql9FilteredLimit =
+            parseMySqlPlan(
+                """{"query_plan":{"operation":"Limit: 10 row(s)","inputs":[{"operation":"Filter: (t0.note = 'rare')","access_type":"filter","inputs":[{"operation":"Table scan on t0","table_name":"scan_events","access_type":"table","estimated_rows":906091.0}]}]}}""",
+            )
+        assertNotNull(mysql9FilteredLimit)
+        val mysql9Rel = mysql9FilteredLimit.relations.single()
+        assertEquals(906_091, mysql9Rel.estimatedRows)
+        assertTrue(mysql9Rel.filteredScan)
+
+        val mssqlFiltered =
+            parseSqlServerPlan(
+                """<ShowPlanXML xmlns="http://schemas.microsoft.com/sqlserver/2004/07/showplan"><BatchSequence><Batch><Statements><StmtSimple StatementSubTreeCost="18.2"><QueryPlan><RelOp PhysicalOp="Clustered Index Scan" LogicalOp="Clustered Index Scan" EstimateRows="1" TableCardinality="1000000"><IndexScan><Object Schema="[analytics]" Table="[scan_events]" Alias="[t0]"/><Predicate><ScalarOperator ScalarString="[note]='rare'"/></Predicate></IndexScan></RelOp></QueryPlan></StmtSimple></Statements></Batch></BatchSequence></ShowPlanXML>""",
+            )
+        assertNotNull(mssqlFiltered)
+        val mssqlRel = mssqlFiltered.relations.single()
+        assertEquals(PlanAccessMethod.FullIndexScan, mssqlRel.method)
+        assertEquals(1_000_000, mssqlRel.estimatedRows)
+        assertTrue(mssqlRel.filteredScan)
+
+        val db2Filtered =
+            parseDb2LuwExplain(
+                listOf(
+                    Db2LuwExplainRow(
+                        operatorId = 1,
+                        parentId = null,
+                        operatorType = "RETURN",
+                        objectSchema = null,
+                        objectName = null,
+                        objectType = null,
+                        estimatedRows = 1,
+                        totalCost = 5000.0,
+                    ),
+                    Db2LuwExplainRow(
+                        operatorId = 2,
+                        parentId = 1,
+                        operatorType = "TBSCAN",
+                        objectSchema = "ANALYTICS",
+                        objectName = "SCAN_EVENTS",
+                        objectType = "TA",
+                        predicateText = "(Q1.NOTE = 'rare')",
+                        estimatedRows = 1,
+                        totalCost = 5000.0,
+                    ),
+                ),
+            )
+        assertNotNull(db2Filtered)
+        val db2Rel = db2Filtered.relations.single()
+        assertEquals(PlanAccessMethod.TableScan, db2Rel.method)
+        assertTrue(db2Rel.filteredScan)
+    }
 }
