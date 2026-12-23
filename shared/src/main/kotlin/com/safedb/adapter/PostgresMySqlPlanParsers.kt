@@ -59,9 +59,9 @@ internal fun parsePostgresPlan(raw: String): NormalizedQueryPlan? = runCatching 
         val alias = node.string("Alias")
         val aliases = childAliases + listOfNotNull(alias)
         val relation = node.string("Relation Name")
-        val accessRows = capPlanRows(rows, accessCap)
         val outputRows = capPlanRows(rows, outputCap)
         if (relation != null) {
+            val hasFilter = !node.string("Filter").isNullOrBlank()
             val condition =
                 listOfNotNull(
                         node.string("Index Cond"),
@@ -80,16 +80,19 @@ internal fun parsePostgresPlan(raw: String): NormalizedQueryPlan? = runCatching 
                     nodeType.contains("Scan") -> PlanAccessMethod.Other
                     else -> PlanAccessMethod.Unknown
                 }
+            // A LIMIT above a filtered full scan cannot guarantee stopping after LIMIT rows.
+            val effectiveAccessCap = if (hasFilter && isFullScanAccess(method)) null else accessCap
             relations +=
                 PlanRelationAccess(
                     schema = node.string("Schema"),
                     table = relation,
                     alias = alias,
                     method = method,
-                    estimatedRows = accessRows,
+                    estimatedRows = capPlanRows(rows, effectiveAccessCap),
                     specializedTextEvidence =
                         "@@" in condition ||
                             "gin" in node.string("Index Name").orEmpty().lowercase(),
+                    filteredScan = hasFilter,
                 )
         }
         if (nodeType == "Nested Loop" || nodeType.endsWith(" Join")) {
@@ -122,6 +125,9 @@ private fun postgresPassesAccessLimit(nodeType: String, kind: PlanOperationKind?
         else -> false
     }
 
+private fun isFullScanAccess(method: PlanAccessMethod): Boolean =
+    method == PlanAccessMethod.TableScan || method == PlanAccessMethod.FullIndexScan
+
 internal fun parseMySqlPlan(raw: String, queryLimit: Long? = null): NormalizedQueryPlan? =
     runCatching {
         val document = planJson.parseToJsonElement(raw)
@@ -132,13 +138,22 @@ internal fun parseMySqlPlan(raw: String, queryLimit: Long? = null): NormalizedQu
         fun visit(
             element: JsonElement,
             inheritedOperation: PlanOperationKind? = null,
+            inheritedFilter: Boolean = false,
         ): Set<String> {
             return when (element) {
-                is JsonArray -> element.flatMapTo(linkedSetOf()) { visit(it, inheritedOperation) }
+                is JsonArray ->
+                    element.flatMapTo(linkedSetOf()) {
+                        visit(it, inheritedOperation, inheritedFilter)
+                    }
                 is JsonObject -> {
                     val tableNode =
                         element.objectValue("table") ?: element.takeIf { "table_name" in it }
                     val localAliases = linkedSetOf<String>()
+                    val elementOperation = element.string("operation").orEmpty()
+                    val elementIsFilter =
+                        inheritedFilter ||
+                            element.string("access_type").equals("filter", ignoreCase = true) ||
+                            elementOperation.startsWith("Filter", ignoreCase = true)
                     if (tableNode != null) {
                         val table = tableNode.string("table_name")
                         val operation = tableNode.string("operation").orEmpty()
@@ -150,6 +165,9 @@ internal fun parseMySqlPlan(raw: String, queryLimit: Long? = null): NormalizedQu
                         val accessType = tableNode.string("access_type")?.lowercase()
                         val indexAccessType = tableNode.string("index_access_type")?.lowercase()
                         val method = mysqlAccessMethod(operation, accessType, indexAccessType)
+                        val hasFilter =
+                            elementIsFilter ||
+                                !tableNode.string("attached_condition").isNullOrBlank()
                         relations +=
                             PlanRelationAccess(
                                 schema = tableNode.string("schema_name"),
@@ -161,6 +179,7 @@ internal fun parseMySqlPlan(raw: String, queryLimit: Long? = null): NormalizedQu
                                     accessType == "fulltext" ||
                                         indexAccessType?.contains("fulltext") == true ||
                                         operation.contains("full-text", true),
+                                filteredScan = hasFilter,
                             )
                     }
                     val descendantAliases =
@@ -170,6 +189,7 @@ internal fun parseMySqlPlan(raw: String, queryLimit: Long? = null): NormalizedQu
                                 visit(
                                     value,
                                     operationKindForMysqlKey(key) ?: inheritedOperation,
+                                    elementIsFilter,
                                 )
                         }
                     val aliases = localAliases + descendantAliases
@@ -310,6 +330,7 @@ private fun capMysqlEarlyStopRows(
     val limit = findMysqlLimit(document) ?: queryLimit ?: return
     if (mysqlBlocksEarlyStop(document)) return
     if (relations.isEmpty() || relations.any { !mysqlEarlyStopAccess(it.method) }) return
+    if (relations.any { it.filteredScan && isFullScanAccess(it.method) }) return
     for (index in relations.indices) {
         val relation = relations[index]
         relations[index] = relation.copy(estimatedRows = capPlanRows(relation.estimatedRows, limit))

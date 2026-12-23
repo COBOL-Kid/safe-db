@@ -873,6 +873,169 @@ class QueryPlanRefinementTest {
         assertTrue("plan_join_rows_unknown" in codes, codes.toString())
     }
 
+    @Test
+    fun filteredOrUncappedFullScanOnLargeOrMediumTableFloorsLowPostFilterPlanRows() {
+        val filteredSpec =
+            QuerySpec(
+                tables = listOf(TableRef("public", "scan_events", "t0")),
+                columns = listOf(ColumnSel("t0", "id")),
+                filters = FilterGroup.empty(),
+                limit = 10,
+                uncapped = false,
+            )
+        val largeSchema =
+            Schema(listOf(table("scan_events", TableSizeClass.Large, EvidenceConfidence.High)))
+        val mediumSchema =
+            Schema(listOf(table("scan_events", TableSizeClass.Medium, EvidenceConfidence.High)))
+        val smallSchema =
+            Schema(listOf(table("scan_events", TableSizeClass.Small, EvidenceConfidence.High)))
+
+        // Filtered Seq Scan with post-filter Plan Rows = 1 on a Large table stays Elevated even
+        // with LIMIT 10.
+        val filteredLarge =
+            refineRiskWithPlan(
+                buildAssessment("f", listOf(genericAccessSignal()), emptyList()),
+                NormalizedQueryPlan(
+                    relations =
+                        listOf(
+                            PlanRelationAccess(
+                                table = "scan_events",
+                                alias = "t0",
+                                method = PlanAccessMethod.TableScan,
+                                estimatedRows = 1,
+                                filteredScan = true,
+                            ),
+                        ),
+                ),
+                filteredSpec,
+                largeSchema,
+            )
+        assertEquals(RiskSignalCode.PlanConfirmedLargeScan, filteredLarge.signals.single().code)
+        assertEquals(QueryRiskSeverity.Elevated, filteredLarge.severity)
+        assertEquals(
+            RiskGateState.Blocked,
+            applyRiskGate(filteredLarge, QueryRiskGate.Cautious).state,
+        )
+
+        // Uncapped FullIndexScan with post-filter rows = 1 on a Medium table also keeps
+        // PlanConfirmedLargeScan.
+        val uncappedMedium =
+            refineRiskWithPlan(
+                buildAssessment("f", listOf(genericAccessSignal()), emptyList()),
+                NormalizedQueryPlan(
+                    relations =
+                        listOf(
+                            PlanRelationAccess(
+                                table = "scan_events",
+                                alias = "t0",
+                                method = PlanAccessMethod.FullIndexScan,
+                                estimatedRows = 1,
+                            ),
+                        ),
+                ),
+                filteredSpec.copy(uncapped = true),
+                mediumSchema,
+            )
+        assertEquals(RiskSignalCode.PlanConfirmedLargeScan, uncappedMedium.signals.single().code)
+        assertEquals(QueryRiskSeverity.Elevated, uncappedMedium.severity)
+
+        // Small tables and indexed lookups still clear to Minimal (no false positives).
+        val filteredSmall =
+            refineRiskWithPlan(
+                buildAssessment("f", listOf(genericAccessSignal()), emptyList()),
+                NormalizedQueryPlan(
+                    relations =
+                        listOf(
+                            PlanRelationAccess(
+                                table = "scan_events",
+                                alias = "t0",
+                                method = PlanAccessMethod.TableScan,
+                                estimatedRows = 1,
+                                filteredScan = true,
+                            ),
+                        ),
+                ),
+                filteredSpec,
+                smallSchema,
+            )
+        assertTrue(filteredSmall.signals.isEmpty())
+
+        val indexedLarge =
+            refineRiskWithPlan(
+                buildAssessment("f", listOf(genericAccessSignal()), emptyList()),
+                NormalizedQueryPlan(
+                    relations =
+                        listOf(
+                            PlanRelationAccess(
+                                table = "scan_events",
+                                alias = "t0",
+                                method = PlanAccessMethod.BoundedLookup,
+                                estimatedRows = 1,
+                                filteredScan = true,
+                            ),
+                        ),
+                ),
+                filteredSpec,
+                largeSchema,
+            )
+        assertTrue(indexedLarge.signals.isEmpty())
+
+        // A filtered Large-table scan in a join must not clear static join risk via
+        // planRowsAreSmall.
+        val joinTarget = RiskTarget.Join(setOf("t0", "t1"))
+        val filteredJoin =
+            refineRiskWithPlan(
+                buildAssessment(
+                    "f",
+                    listOf(
+                        genericAccessSignal(),
+                        RiskSignal(
+                            RiskSignalCode.ForeignKeyWithoutSupportingIndex,
+                            RiskCategory.Joins,
+                            RiskSubject(tableAlias = "t0", table = "scan_events"),
+                            2,
+                            SignalBasis.StaticSchema,
+                            EvidenceConfidence.High,
+                            joinTarget,
+                        ),
+                    ),
+                    emptyList(),
+                ),
+                NormalizedQueryPlan(
+                    relations =
+                        listOf(
+                            PlanRelationAccess(
+                                table = "scan_events",
+                                alias = "t0",
+                                method = PlanAccessMethod.TableScan,
+                                estimatedRows = 1,
+                                filteredScan = true,
+                            ),
+                            PlanRelationAccess(
+                                table = "customers",
+                                alias = "t1",
+                                method = PlanAccessMethod.BoundedLookup,
+                                estimatedRows = 1,
+                            ),
+                        ),
+                    joins = listOf(PlanJoinEvidence(setOf("t0", "t1"), 1)),
+                ),
+                twoTableSpec(left = "scan_events", right = "customers"),
+                Schema(
+                    listOf(
+                        table("scan_events", TableSizeClass.Large, EvidenceConfidence.High),
+                        table("customers", TableSizeClass.Small, EvidenceConfidence.High),
+                    ),
+                ),
+            )
+        assertTrue(filteredJoin.signals.any { it.code == RiskSignalCode.PlanConfirmedLargeScan })
+        assertTrue(
+            filteredJoin.signals.any { it.code == RiskSignalCode.PlanConfirmedJoinExpansion },
+        )
+        assertEquals(5, filteredJoin.score)
+        assertEquals(QueryRiskSeverity.Elevated, filteredJoin.severity)
+    }
+
     private fun refineAccess(
         method: PlanAccessMethod,
         rows: Long,

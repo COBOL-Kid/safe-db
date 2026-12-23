@@ -7,13 +7,20 @@ import com.safedb.model.ColumnSel
 import com.safedb.model.Dialect
 import com.safedb.model.EvidenceConfidence
 import com.safedb.model.FilterGroup
+import com.safedb.model.FilterLiteral
+import com.safedb.model.FilterNode
+import com.safedb.model.FilterOp
+import com.safedb.model.FilterSpec
+import com.safedb.model.FilterValue
 import com.safedb.model.ForeignKeyInfo
 import com.safedb.model.IndexCapabilities
 import com.safedb.model.IndexInfo
 import com.safedb.model.IndexKey
 import com.safedb.model.JoinSpec
+import com.safedb.model.LiteralKind
 import com.safedb.model.MetadataCoverage
 import com.safedb.model.Outcome
+import com.safedb.model.QueryRiskGate
 import com.safedb.model.QuerySpec
 import com.safedb.model.Schema
 import com.safedb.model.TableInfo
@@ -24,6 +31,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
+import kotlin.test.assertTrue
 
 class QueryRiskGatePlanShapeTest {
     @Test
@@ -36,6 +44,46 @@ class QueryRiskGatePlanShapeTest {
 
         val refined = refineRiskWithPlan(static, plan, spec, schema)
         assertEquals(QueryRiskSeverity.Elevated, refined.severity)
+    }
+
+    @Test
+    fun selectiveUnindexedPostgresSeqScanBlocksUnderCautious() {
+        val spec =
+            scanEventsSpec(
+                limit = 500,
+                uncapped = true,
+                filters =
+                    FilterGroup(
+                        id = "root",
+                        children =
+                            listOf(
+                                FilterNode.Leaf(
+                                    FilterSpec(
+                                        id = "f1",
+                                        tableAlias = "t0",
+                                        column = "note",
+                                        op = FilterOp.Eq,
+                                        value =
+                                            FilterValue.Single(
+                                                FilterLiteral(
+                                                    LiteralKind.Text,
+                                                    "nonexistent-scan-probe",
+                                                ),
+                                            ),
+                                    ),
+                                ),
+                            ),
+                    ),
+            )
+        val schema = scanEventsSchema()
+        val static = staticRisk(spec, schema)
+        val plan = parsePostgresPlan(POSTGRES_FILTERED_SEQ_SCAN)
+        assertNotNull(plan)
+
+        val refined = refineRiskWithPlan(static, plan, spec, schema)
+        assertEquals(QueryRiskSeverity.Elevated, refined.severity)
+        assertTrue(refined.signals.any { it.code == RiskSignalCode.PlanConfirmedLargeScan })
+        assertEquals(RiskGateState.Blocked, applyRiskGate(refined, QueryRiskGate.Cautious).state)
     }
 
     @Test
@@ -65,11 +113,15 @@ private fun staticRisk(spec: QuerySpec, schema: Schema): QueryRiskAssessment {
     return assessStaticQueryRisk(validated, schema, Dialect.Postgres)
 }
 
-private fun scanEventsSpec(limit: Int, uncapped: Boolean = false) =
+private fun scanEventsSpec(
+    limit: Int,
+    uncapped: Boolean = false,
+    filters: FilterGroup = FilterGroup.empty(),
+) =
     QuerySpec(
         tables = listOf(TableRef("analytics", "scan_events", "t0")),
         columns = listOf(ColumnSel("t0", "id")),
-        filters = FilterGroup.empty(),
+        filters = filters,
         limit = limit,
         uncapped = uncapped,
         schemaVersion = CURRENT_SCHEMA_VERSION,
@@ -92,7 +144,13 @@ private fun scanEventsJoinSpec(limit: Int = 500, uncapped: Boolean = true) =
 
 private fun scanEventsSchema() =
     Schema(
-        listOf(largeTable("analytics", "scan_events", listOf(column("id"), column("customer_id")))),
+        listOf(
+            largeTable(
+                "analytics",
+                "scan_events",
+                listOf(column("id"), column("customer_id"), column("note", dataType = "text")),
+            ),
+        ),
     )
 
 private fun scanEventsJoinSchema(supportingFkIndex: Boolean = true) =
@@ -187,5 +245,5 @@ private fun table(
         tableSize = TableSizeEstimate(size, MetadataCoverage.complete(), EvidenceConfidence.High),
     )
 
-private fun column(name: String) =
-    ColumnInfo(name = name, dataType = "bigint", nullable = false, joinEligible = true)
+private fun column(name: String, dataType: String = "bigint") =
+    ColumnInfo(name = name, dataType = dataType, nullable = false, joinEligible = true)

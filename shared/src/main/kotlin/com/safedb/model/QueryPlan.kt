@@ -23,6 +23,7 @@ data class PlanRelationAccess(
     val method: PlanAccessMethod,
     val estimatedRows: Long? = null,
     val specializedTextEvidence: Boolean = false,
+    val filteredScan: Boolean = false,
 )
 
 data class PlanJoinEvidence(
